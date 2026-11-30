@@ -692,7 +692,7 @@ int runInvalidateBench(int trackCount, int reps, aoide::AoideSession& session,
     hit.kind = aoide::ChromeHit::Kind::plDivider;
     session.handleDrag(aoide::WindowId::playlist, hit, QPoint(180 + (i % 40) * 6, 200));
   });
-  session.handleRelease(aoide::WindowId::playlist);
+  session.handleRelease();
   return 0;
 }
 
@@ -1306,7 +1306,7 @@ int smokePlaylistScroll() {
   const QPoint rail = scrollTrack.center().toPoint();
   const auto railHit = aoide::hitTest(id, logicalSize(), rail, session.view());
   session.handleHit(id, railHit, Qt::NoModifier, rail);
-  session.handleRelease(id);
+  session.handleRelease();
   if (!check(railHit.kind == Kind::plCollectionScroll && session.view().collectionScroll > 0 &&
              session.view().collectionScroll < bottom && session.view().trackScroll == 1,
              "clicking scrollbar rail scrolls saved playlists")) return 1;
@@ -1318,7 +1318,7 @@ int smokePlaylistScroll() {
   session.handleHit(id, scrollHit, Qt::NoModifier, grab);
   if (!check(session.view().collectionScroll == 0, "grabbing thumb keeps its position")) return 1;
   session.handleDrag(id, scrollHit, QPoint(grab.x(), qRound(scrollTrack.bottom())));
-  session.handleRelease(id);
+  session.handleRelease();
   if (!check(session.view().collectionScroll == bottom && session.view().trackScroll == 1 &&
              lastRowHit().index == 60, "scrollbar drag reaches last playlist")) return 1;
 
@@ -1711,18 +1711,23 @@ int main(int argc, char** argv) {
                      [&, window](aoide::ChromeHit hit, QPoint logical) {
                        session.handleDrag(window->id(), hit, logical);
                      });
-    QObject::connect(window, &HostWindow::chromeReleased, mainWindow,
-                     [&, window]() { session.handleRelease(window->id()); });
+    QObject::connect(window, &HostWindow::chromeReleased, &session, &aoide::AoideSession::handleRelease);
     QObject::connect(window, &HostWindow::wheelScrolled, mainWindow,
                      [&, window](int d, QPoint logical) {
                        session.handleWheel(window->id(), d, logical);
                      });
     QObject::connect(window, &HostWindow::nativeMoved, mainWindow,
-                     [&, window](QPoint pos) { session.windowMoved(window->id(), pos, false); });
+                     [&, window](QPoint pos) { session.windowMoved(window->id(), pos); });
     QObject::connect(window, &HostWindow::titleDragStarted, mainWindow,
-                     [&, window]() { session.titleDragBegan(window->id()); });
+                     [&, window](QPoint press) { session.titleDragBegan(window->id(), press); });
+    QObject::connect(window, &HostWindow::titleDragged, mainWindow,
+                     [&, window](QPoint pos) { session.titleDragged(window->id(), pos); });
     QObject::connect(window, &HostWindow::titleDragFinished, mainWindow,
-                     [&, window]() { session.titleDragEnded(window->id()); });
+                     [&, window](QPoint pos, Qt::KeyboardModifiers mods) {
+                       session.titleDragEnded(window->id(), pos, mods);
+                     });
+    QObject::connect(window, &HostWindow::titleDragInterrupted, mainWindow,
+                     [&, window]() { session.titleDragInterrupted(window->id()); });
     QObject::connect(window, &HostWindow::nativeResized, mainWindow,
                      [&, window](QRect nativeRect) {
                        if (window->id() == aoide::WindowId::playlist) {
@@ -1753,7 +1758,7 @@ int main(int argc, char** argv) {
                    [&](bool minimized) { session.mainMinimized(minimized); });
   QObject::connect(&hostShell, &HostShell::activated, mainWindow, [&]() { session.mainActivated(); });
   QObject::connect(&hostShell, &HostShell::primaryMoved, mainWindow, [&](QPoint position) {
-    session.windowMoved(aoide::WindowId::main, position, false);
+    session.windowMoved(aoide::WindowId::main, position);
   });
 
   auto addAppShortcut = [&](const QKeySequence& seq, auto fn) {

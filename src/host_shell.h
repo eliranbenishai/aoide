@@ -2,6 +2,7 @@
 
 #include <QPoint>
 #include <QRect>
+#include <QRegion>
 #include <QSize>
 #include <QStringView>
 #include <QVector>
@@ -34,6 +35,14 @@ QRect clampPlaylistGripToWorkArea(QRect panel, QRect work);
 /// already at or below the work-area top is left alone — including when that
 /// top is negative, on a monitor above the primary.
 int reservedTopLift(QRect panel, QRect workArea);
+
+/// Translations that leave a grabbable square of title chrome on one display.
+/// Intersect these regions when several titles must travel as a group.
+QRegion reachableTitleTranslations(QRect draggableArea, const QVector<QRect>& workAreas);
+QPoint closestTranslation(const QRegion& choices);
+inline QPoint titleReachabilityDelta(QRect draggableArea, const QVector<QRect>& workAreas) {
+  return closestTranslation(reachableTitleTranslations(draggableArea, workAreas));
+}
 
 /// Native size for a panel. Zoomed logical size wins over an unmapped 0×0 widget.
 QSize panelNativeSize(QSize logicalZoomed, QSize widgetSize);

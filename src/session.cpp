@@ -69,7 +69,7 @@ AoideSession::AoideSession(QObject* parent)
 
 AoideSession::AoideSession(QString supportDirectory, QObject* parent)
     : QObject(parent), store_(std::move(supportDirectory)) {
-  settings_ = store_.readSettings();
+  settings_ = store_.readSettings(&restoredLayout_);
   collection_.load(store_);
 #ifdef AOIDE_HAVE_MPV
   auto* mpv = new MpvEngine();
@@ -192,6 +192,7 @@ AoideSession::~AoideSession() {
 }
 
 void AoideSession::detachWindows() {
+  titleDrag_.reset();
   delete groupsWindow_.data();
   persistNow();
   windows_.clear();
@@ -316,6 +317,12 @@ void AoideSession::startSpectrumDecode(const QString& path, int gen) {
 
 void AoideSession::setWindows(const PanelWindows& windows) {
   windows_ = windows;
+  for (const auto& spec : panelSpecs()) {
+    if (HostWindow* panel = windowFor(spec.id)) panel->setZoomPercent(zoomPercent());
+  }
+  if (restoredLayout_ && !embeddedPanels()) {
+    layout_.recoverNativeTitles(visibleClusterMembers(layout_.layout()));
+  }
   if (HostWindow* playlist = windowFor(WindowId::playlist)) {
     connect(playlist, &HostWindow::playlistContextRequested,
             this, &AoideSession::presentPlaylistContextMenu, Qt::UniqueConnection);
@@ -334,10 +341,26 @@ void AoideSession::setShell(HostShell* shell) {
   if (shell_) disconnect(shell_, nullptr, this, nullptr);
   shell_ = shell;
   if (shell_) {
-    connect(shell_, &HostShell::desktopGeometryChanged, this, [this]() {
-      layout_.fitClusterToHost();
-      layout_.place();
-    });
+    connect(shell_, &HostShell::desktopGeometryChanged, this, &AoideSession::desktopGeometryChanged);
+  }
+}
+
+bool AoideSession::embeddedPanels() const {
+  return shell_ && shell_->embedsPanels();
+}
+
+void AoideSession::desktopGeometryChanged() {
+  if (titleDrag_) {
+    titleDrag_->desktopChanged = true;
+    return;
+  }
+  if (embeddedPanels()) layout_.fitClusterToHost();
+  else layout_.recoverNativeTitles(visibleClusterMembers(layout_.layout()));
+  layout_.place();
+  if (groupsWindow_) {
+    groupsWindow_->setAppearance(skins_.tokens(), zoomPercent(), dialogParent(WindowId::playlist),
+                                 true);
+    if (groupsWindow_->isVisible()) groupsWindow_->keepTitleReachable(workAreas());
   }
 }
 
@@ -377,9 +400,11 @@ void AoideSession::bootstrap(const QStringList& argvFiles) {
   }
   startCollectionPresenceCheck(true);
   schedulePathVerify();
-  layout_.docking().nudgeOffMainIfStacked(WindowId::equalizer);
-  layout_.docking().nudgeOffMainIfStacked(WindowId::playlist);
-  layout_.fitClusterToHost();
+  if (!restoredLayout_ || embeddedPanels()) {
+    layout_.docking().nudgeOffMainIfStacked(WindowId::equalizer);
+    layout_.docking().nudgeOffMainIfStacked(WindowId::playlist);
+    layout_.fitClusterToHost();
+  }
   layout_.place();
   if (settings_.about.visible) refreshAboutFigures();
   applyAlwaysOnTop();
@@ -715,6 +740,29 @@ QWidget* AoideSession::dialogParent(WindowId id) const {
 
 QRect AoideSession::hostRect() const { return shell_ ? shell_->layoutBounds() : QRect(); }
 
+QRect AoideSession::monitorAt(QPoint globalPress) const {
+  const QScreen* screen = QGuiApplication::screenAt(globalPress);
+  return screen ? screen->geometry() : QRect();
+}
+
+QRect AoideSession::playerWorkArea() const {
+  const HostWindow* main = windowFor(WindowId::main);
+  const QRect frame = main && main->isVisible() ? QRect(main->nativeTopLeft(), main->size())
+                                                : layout_.nativeFrameRect(WindowId::main);
+  const QRect title = draggableTitle(WindowId::main, frame, zoomPercent());
+  QRect best;
+  qint64 mostTitle = 0;
+  for (const QRect& area : workAreas()) {
+    const QRect visible = area.intersected(title);
+    const qint64 coverage = qint64(visible.width()) * visible.height();
+    if (coverage > mostTitle && reachableTitleTranslations(title, {area}).contains(QPoint())) {
+      mostTitle = coverage;
+      best = area;
+    }
+  }
+  return best.isEmpty() ? workAreaFor(frame) : best;
+}
+
 QRect AoideSession::workAreaFor(QRect clusterNative) const {
   if (shell_ && shell_->embedsPanels()) return shell_->layoutBounds();
   // An L-shaped monitor arrangement leaves dead zones inside the virtual
@@ -908,7 +956,7 @@ void AoideSession::syncPlaylistMin() {
   const QSize min = playlistMinLogical(col, kPlaylistStripTotalReserve);
   if (min == layout_.playlistMinSize()) return;
   layout_.setPlaylistMinLogical(min);
-  layout_.place();
+  if (windowFor(WindowId::main)) layout_.place();
 }
 
 void AoideSession::refreshChrome() {
@@ -929,7 +977,7 @@ void AoideSession::setZoomPercent(qreal percent) {
   // display cannot hold, only arrives from a caller that did not ask first.
   // Refusing it here is what makes a disabled step disabled, rather than
   // applied and then clamped into a stack of overlapping panels.
-  if (!layout_.setZoomPercent(percent)) return;
+  if (zoomPercentsEqual(percent, zoomPercent()) || !layout_.setZoomPercent(percent)) return;
   schedulePersist();
   emit zoomChanged(percent);
   layout_.fitClusterToHost();
@@ -939,14 +987,16 @@ void AoideSession::setZoomPercent(qreal percent) {
 void AoideSession::setWindowVisible(WindowId id, bool visible) {
   layout_.docking().setVisible(id, visible);
   if (visible) {
-    layout_.docking().nudgeOffMainIfStacked(id);
-    layout_.nudgeFreestandingClearOfMain(id);
-    // Place before mapping: show() can synchronously deliver move/show events.
-    // Let LayoutSync guard those events while it applies the final geometry.
-    layout_.clampToHost(id);
+    if (embeddedPanels()) {
+      layout_.docking().nudgeOffMainIfStacked(id);
+      layout_.nudgeFreestandingClearOfMain(id);
+      layout_.clampToHost(id);
+    } else {
+      layout_.recoverNativeTitles({id}, playerWorkArea());
+    }
     layout_.place();
     emit requestShow(id);
-    if (id == WindowId::settings || id == WindowId::skins) raiseWindow(id);
+    if (embeddedPanels() && (id == WindowId::settings || id == WindowId::skins)) raiseWindow(id);
     if (id == WindowId::settings) refreshAudioOutputs();
     if (id == WindowId::skins) {
       WaitCursorScope wait;
@@ -1049,36 +1099,85 @@ void AoideSession::removeSelectedTracks() {
   refreshChrome();
 }
 
-void AoideSession::windowMoved(WindowId id, QPoint nativeTopLeft, bool finalize) {
-  if (layout_.placing()) return;
-  // A native move acknowledgement can arrive after the placement guard has
-  // ended. Re-clamping that unchanged companion as a separate drag would tear
-  // it off a cluster spanning two displays. A real drop still gets its snap.
-  if (!finalize && layout_.nativeFrameRect(id).topLeft() == nativeTopLeft) return;
-  // Shift undocks. The modifier is read here rather than carried on the move
-  // signal because the drag is app-owned: what matters is whether Shift is down
-  // at the moment the panel moves, and again when it is dropped, since a
-  // Shift-drop must not snap back onto the edge it was pulled off.
-  const bool shiftUndock = QGuiApplication::keyboardModifiers().testFlag(Qt::ShiftModifier);
-  layout_.docking().move(id, layout_.nativeToLogical(nativeTopLeft), shiftUndock,
-                         finalize && id != WindowId::main);
-  if (id == WindowId::main) layout_.fitClusterToHost();
-  else layout_.clampToHost(id);
+void AoideSession::windowMoved(WindowId id, QPoint nativeTopLeft) {
+  // A compositor acknowledgement is independent of the mouse gesture. In
+  // particular a moving sibling must never become a fresh drag source.
+  if (layout_.placing() || titleDrag_ || embeddedPanels()) return;
+  QRect frame = layout_.nativeFrameRect(id);
+  if (frame.topLeft() == nativeTopLeft) return;
+  frame.moveTopLeft(nativeTopLeft);
+  layout_.setNativeFrame(id, frame);
+  layout_.recoverNativeTitles({id});
   layout_.place();
   schedulePersist();
 }
 
-void AoideSession::titleDragBegan(WindowId id) {
-  Q_UNUSED(id);
-  titleDragging_ = true;
+void AoideSession::titleDragBegan(WindowId id, QPoint globalPress) {
+  HostWindow* source = windowFor(id);
+  if (!source) return;
+  TitleDrag drag{id, {}, {}};
+  drag.frames.insert(id, QRect(source->nativeTopLeft(), source->size()));
+  if (id == WindowId::main && !embeddedPanels()) {
+    const QRect monitor = monitorAt(globalPress);
+    for (const PanelSpec& spec : panelSpecs()) {
+      HostWindow* panel = windowFor(spec.id);
+      if (panel == source || !panel || !panel->isVisible() || panel->isMinimized()) continue;
+      const QRect frame(panel->nativeTopLeft(), panel->size());
+      if (monitor.contains(frame)) drag.frames.insert(spec.id, frame);
+    }
+    if (groupsWindow_ && groupsWindow_->isVisible() && !groupsWindow_->isMinimized()) {
+      const QRect frame(groupsWindow_->mapToGlobal(QPoint()), groupsWindow_->size());
+      if (monitor.contains(frame)) drag.groupsOrigin = frame.topLeft();
+    }
+  }
+  titleDrag_ = std::move(drag);
 }
 
-void AoideSession::titleDragEnded(WindowId id) {
-  if (!titleDragging_) return;
-  titleDragging_ = false;
-  HostWindow* w = windowFor(id);
-  if (w) windowMoved(id, w->nativeTopLeft(), id != WindowId::main);
-  else schedulePersist();
+void AoideSession::moveTitle(QPoint topLeft, bool shiftUndock, bool drop) {
+  const TitleDrag drag = *titleDrag_;
+  const QPoint delta = topLeft - drag.frames.value(drag.id).topLeft();
+  if (!drag.moved && delta.isNull()) return;
+  titleDrag_->moved = true;
+  if (embeddedPanels()) {
+    layout_.moveEmbeddedDrag(drag.id, drag.frames.value(drag.id), delta, shiftUndock, drop);
+  } else {
+    layout_.moveNativeDrag(drag.id, drag.frames, delta, shiftUndock, drop);
+    if (drag.groupsOrigin && groupsWindow_ && groupsWindow_->isVisible()) {
+      const QPoint position = *drag.groupsOrigin + delta;
+      if (groupsWindow_->pos() != position) groupsWindow_->move(position);
+      if (drop) groupsWindow_->keepTitleReachable(workAreas());
+    }
+  }
+  if (drop) schedulePersist();
+}
+
+void AoideSession::titleDragged(WindowId id, QPoint topLeft) {
+  if (titleDrag_ && titleDrag_->id == id) moveTitle(topLeft, false, false);
+}
+
+void AoideSession::titleDragEnded(WindowId id, QPoint topLeft, Qt::KeyboardModifiers modifiers) {
+  if (!titleDrag_ || titleDrag_->id != id) return;
+  moveTitle(topLeft, modifiers.testFlag(Qt::ShiftModifier), true);
+  if (!titleDrag_) return;  // A native placement can synchronously interrupt the grab.
+  const bool desktopChanged = titleDrag_->desktopChanged;
+  titleDrag_.reset();
+  if (desktopChanged) desktopGeometryChanged();
+}
+
+void AoideSession::titleDragInterrupted(WindowId id) {
+  if (!titleDrag_ || titleDrag_->id != id) return;
+  const TitleDrag drag = std::move(*titleDrag_);
+  titleDrag_.reset();
+  if (drag.desktopChanged) {
+    // A hide can interrupt the gesture inside a host placement. Recover once
+    // the visibility and screen changes have both finished.
+    QTimer::singleShot(0, this, &AoideSession::desktopGeometryChanged);
+  } else if (drag.moved && !embeddedPanels()) {
+    layout_.recoverNativeTitles(drag.frames.keys());
+    if (drag.groupsOrigin && groupsWindow_) groupsWindow_->keepTitleReachable(workAreas());
+    if (HostWindow* source = windowFor(id); source && source->isVisible()) layout_.place();
+  }
+  if (drag.moved) schedulePersist();
 }
 
 void AoideSession::extraWasMapped(WindowId id) {
@@ -1115,7 +1214,7 @@ void AoideSession::placePanels(const QVector<PanelPlacement>& panels) {
   // No shell means the panels are toplevels of their own — the dump-chrome and
   // test paths. There is nothing to punch, so a bare geometry push will do.
   for (const HostPanelPlacement& place : shown) {
-    place.widget->setGeometry(place.screen);
+    if (place.widget->geometry() != place.screen) place.widget->setGeometry(place.screen);
     place.widget->show();
   }
 }
@@ -1258,14 +1357,11 @@ void AoideSession::loadCollectionRow(int index) {
   refreshChrome();
 }
 
-void AoideSession::handleRelease(WindowId id) {
+void AoideSession::handleRelease() {
   sliderKind_ = ChromeHit::Kind::none;
   if (eqApplyTimer_.isActive()) {
     eqApplyTimer_.stop();
     applyEq();
-  }
-  if (id == WindowId::equalizer || id == WindowId::playlist) {
-    if (HostWindow* w = windowFor(id)) windowMoved(id, w->nativeTopLeft(), true);
   }
 }
 

@@ -70,7 +70,7 @@ class SupportStore {
 
   // Writes report whether the file actually landed. A failure leaves the
   // previous contents intact rather than truncating them.
-  AoideSettings readSettings() const;
+  AoideSettings readSettings(bool* restored = nullptr) const;
   bool writeSettings(const AoideSettings& s) const;
 
   UsageCounters readUsage() const;

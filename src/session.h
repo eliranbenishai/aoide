@@ -17,6 +17,7 @@
 #include "worker_crew.h"
 
 #include <QElapsedTimer>
+#include <QHash>
 #include <QObject>
 #include <QPoint>
 #include <QPointer>
@@ -128,14 +129,16 @@ class AoideSession : public QObject, public PanelSurfaces {
  public slots:
   void handleHit(WindowId id, ChromeHit hit, Qt::KeyboardModifiers mods, QPoint logical);
   void handleDrag(WindowId id, ChromeHit hit, QPoint logical);
-  void handleRelease(WindowId id);
+  void handleRelease();
   void handleWheel(WindowId id, int delta, QPoint logical);
   void setZoomPercent(qreal percent);
   void setWindowVisible(WindowId id, bool visible);
   void setShaded(WindowId id, bool shaded);
-  void windowMoved(WindowId id, QPoint nativeTopLeft, bool finalize);
-  void titleDragBegan(WindowId id);
-  void titleDragEnded(WindowId id);
+  void windowMoved(WindowId id, QPoint nativeTopLeft);
+  void titleDragBegan(WindowId id, QPoint globalPress);
+  void titleDragged(WindowId id, QPoint topLeft);
+  void titleDragEnded(WindowId id, QPoint topLeft, Qt::KeyboardModifiers modifiers);
+  void titleDragInterrupted(WindowId id);
   void extraWasMapped(WindowId id);
   void playlistResized(QRect native);
   void refreshChrome();
@@ -190,12 +193,17 @@ class AoideSession : public QObject, public PanelSurfaces {
   HostWindow* windowFor(WindowId id) const;
   QWidget* dialogParent(WindowId id) const;
   void raiseWindow(WindowId id);
+  bool embeddedPanels() const;
+  void desktopGeometryChanged();
+  void moveTitle(QPoint topLeft, bool shiftUndock, bool drop);
+  virtual QRect monitorAt(QPoint globalPress) const;
   QString pickAudio(bool multiple);
   QString pickPlaylist(bool save, const QString& directory = {});
   enum class OpenSource { inApp, operatingSystem };
   bool openPaths(const QStringList& paths, bool enqueue, OpenSource source = OpenSource::inApp);
   void loadCollectionRow(int index);
   QRect hostRect() const override;
+  QRect playerWorkArea() const;
   QRect workAreaFor(QRect clusterNative) const override;
   QRect spanningWorkAreaFor(QRect clusterNative) const override;
   QVector<QRect> workAreas() const override;
@@ -297,7 +305,15 @@ class AoideSession : public QObject, public PanelSurfaces {
   /// than staying at --:-- until the list is opened again.
   QSet<QString> probeOutstanding_;
   bool figuresLoaded_ = false;
-  bool titleDragging_ = false;
+  struct TitleDrag {
+    WindowId id;
+    QHash<WindowId, QRect> frames;
+    std::optional<QPoint> groupsOrigin;
+    bool moved = false;
+    bool desktopChanged = false;
+  };
+  std::optional<TitleDrag> titleDrag_;
+  bool restoredLayout_ = false;
   int skinsScroll_ = 0;
   /// A playlist is still taking on track data — what the Refresh lamp reports.
   bool ingesting_ = false;

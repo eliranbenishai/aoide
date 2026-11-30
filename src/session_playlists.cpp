@@ -154,9 +154,11 @@ void AoideSession::presentManageGroups() {
     };
     connect(this, &AoideSession::chromeChanged, groupsWindow_, updateAppearance);
     connect(this, &AoideSession::zoomChanged, groupsWindow_, updateAppearance);
-    if (shell_) {
-      connect(shell_, &HostShell::desktopGeometryChanged, groupsWindow_, updateAppearance);
-    }
+  }
+  if (!groupsWindow_->isVisible()) {
+    // If the editor's old monitor disappeared while it was closed, recover it
+    // on the player's display. A reachable saved position always wins.
+    groupsWindow_->keepTitleReachable(workAreas(), playerWorkArea());
   }
   groupsWindow_->show();
   groupsWindow_->raise();

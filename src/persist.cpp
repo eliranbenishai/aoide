@@ -162,8 +162,9 @@ bool SupportStore::writeObject(const QString& name, const QJsonObject& o) const 
   return true;
 }
 
-AoideSettings SupportStore::readSettings() const {
+AoideSettings SupportStore::readSettings(bool* restored) const {
   const QJsonObject o = readObject(QStringLiteral("settings.json"));
+  if (restored) *restored = !o.isEmpty();
   if (o.isEmpty()) return {};
   return AoideSettings::fromJson(o);
 }

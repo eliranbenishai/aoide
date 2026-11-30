@@ -1,6 +1,7 @@
 #include "host_shell.h"
 
 #include <algorithm>
+#include <limits>
 
 namespace aoide {
 
@@ -44,6 +45,35 @@ QRect clampPlaylistGripToWorkArea(QRect panel, QRect work) {
 int reservedTopLift(QRect panel, QRect workArea) {
   if (workArea.isEmpty()) return 0;
   return std::max(0, workArea.top() - panel.top());
+}
+
+QRegion reachableTitleTranslations(QRect drag, const QVector<QRect>& workAreas) {
+  QRegion choices;
+  if (drag.isEmpty()) return choices;
+  const int grip = qMax(1, qMin(drag.width(), drag.height()) / 2);
+  for (const QRect& work : workAreas) {
+    if (work.width() < grip || work.height() < grip) continue;
+    choices += QRect(QPoint(work.left() - drag.right() + grip - 1,
+                            work.top() - drag.bottom() + grip - 1),
+                     QPoint(work.right() - drag.left() - grip + 1,
+                            work.bottom() - drag.top() - grip + 1));
+  }
+  return choices;
+}
+
+QPoint closestTranslation(const QRegion& choices) {
+  QPoint best;
+  qint64 bestDistance = std::numeric_limits<qint64>::max();
+  for (const QRect& choice : choices) {
+    const QPoint delta(qBound(choice.left(), 0, choice.right()),
+                       qBound(choice.top(), 0, choice.bottom()));
+    const qint64 distance = qint64(delta.x()) * delta.x() + qint64(delta.y()) * delta.y();
+    if (distance < bestDistance) {
+      best = delta;
+      bestDistance = distance;
+    }
+  }
+  return best;
 }
 
 QSize panelNativeSize(QSize logicalZoomed, QSize widgetSize) {
