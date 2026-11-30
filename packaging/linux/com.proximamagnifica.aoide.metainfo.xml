@@ -66,6 +66,25 @@
   <!-- Newest first: out-of-order entries fail validation. tool/version.sh and the
        release workflow check the top version against the VERSION file. -->
   <releases>
+    <release version="1.4.2" date="2026-11-30">
+      <description>
+        <ul>
+          <li>
+            Drag the player between monitors with the windows fully on its
+            starting monitor. Windows on other monitors stay where you left them.
+          </li>
+          <li>
+            Keep your window arrangement and playlist size when moving to a
+            smaller monitor. A window can hang over the edge as long as you can
+            still grab its title bar.
+          </li>
+          <li>
+            Snap the equalizer or playlist to the player when you drop it.
+            Hold Shift to place it precisely.
+          </li>
+        </ul>
+      </description>
+    </release>
     <release version="1.4.1" date="2026-11-25">
       <description>
         <ul>
