@@ -82,6 +82,14 @@ DockLayout defaultCluster() {
   return dock;
 }
 
+QHash<WindowId, QRect> visibleFrames(const FakeDesktop& desktop) {
+  QHash<WindowId, QRect> frames;
+  for (const auto& p : desktop.last) {
+    if (p.visible) frames.insert(p.id, p.screen);
+  }
+  return frames;
+}
+
 /// A 1080p display less a desktop panel along the bottom.
 constexpr QRect kWorkArea1080p(0, 0, 1920, 1044);
 
@@ -139,16 +147,18 @@ class LayoutSyncTest : public QObject {
   void placeCorrectsTheFrameWhenTheDesktopOverrulesIt();
   void placingRepeatedlyDoesNotWalkTheFrame();
   void theFirstLaunchStackClearsTheReservedTop();
-  void aMainDragCannotParkTheClusterUnderTheStrip();
+  void anExplicitFitLiftsTheClusterOutOfTheReservedStrip();
   void anUnknownWorkAreaLeavesTheClusterWhereTheHostPutIt();
   void aWorkAreaFlushWithTheHostTopMovesNothing();
   void theReservedTopIsTakenFromMainsOwnScreen();
   void clampToHostPushesASiblingClearOfTheStrip();
   void aMainDragAcrossMonitorsKeepsTheSnappedArrangement();
   void aMainDragAcrossMonitorsKeepsTheSnappedArrangement_data();
-  void aSmallerDestinationFitsTheClusterAsAWhole();
-  void aShorterMonitorFitsThePlaylistWithoutBreakingTheVerticalStack();
-  void aDockedEqualizerRemainsReachableAcrossAMonitorGap();
+  void aSmallerDestinationPreservesTheDroppedArrangement();
+  void aCarriedFittedPlaylistKeepsItsSizeThroughDropAndShade();
+  void anEmbeddedDragUsesTheFittedPlaylistAndStaysWithinItsContainer();
+  void aReleaseRecoversOnlyTheMissingTitleAndCanUseEitherScreen();
+  void aReopenedPanelNeedsADragHandleOnAConnectedScreen();
   void aCompanionOnTheUpperMonitorDoesNotHideMainsTitleBar();
   void aTitleBarInAMonitorGapUsesTheDisplayUnderItsBody();
 };
@@ -800,9 +810,7 @@ void LayoutSyncTest::aCrawlTooSlowToPeelStillLosesTheEdgeItCrawledAwayFrom() {
   QCOMPARE(layout.layout().equalizer.top, 408.0);
   QVERIFY(layout.layout().dockEdges.isEmpty());
 
-  // Losing the edge is what lets the panel back: while main was still in the
-  // dragged panel's group it was excluded as a snap target, so a drop this
-  // close to it did nothing at all.
+  // Returning to the player's edge establishes a fresh contact.
   layout.docking().move(WindowId::equalizer, QPointF(0, 352), false, true);
   QCOMPARE(layout.layout().equalizer.top, 348.0);
   QVERIFY(!layout.layout().dockEdges.isEmpty());
@@ -1130,7 +1138,7 @@ void LayoutSyncTest::theFirstLaunchStackClearsTheReservedTop() {
            playlistOffset);
 }
 
-void LayoutSyncTest::aMainDragCannotParkTheClusterUnderTheStrip() {
+void LayoutSyncTest::anExplicitFitLiftsTheClusterOutOfTheReservedStrip() {
   FakeDesktop desktop(QRect(0, 0, 1920, 1080));
   desktop.setWorkArea(QRect(0, 25, 1920, 1055));
   DockLayout dock;
@@ -1249,14 +1257,11 @@ void LayoutSyncTest::aMainDragAcrossMonitorsKeepsTheSnappedArrangement() {
   layout.setSurfaces(&desktop);
   layout.place();
 
-  // Replay the same move / fit / place sequence as AoideSession::windowMoved,
-  // including intermediate positions where the playlist straddles the seam.
+  const auto frames = visibleFrames(desktop);
   const QVector<QPoint> returning(path.crbegin(), path.crend());
   path += returning;
   for (QPoint position : path) {
-    layout.docking().move(WindowId::main, position, false, false);
-    layout.fitClusterToHost();
-    layout.place();
+    layout.moveNativeDrag(WindowId::main, frames, position - start, false, false);
 
     const QRect main = desktop.placementOf(WindowId::main).screen;
     QCOMPARE(main.topLeft(), position);
@@ -1274,63 +1279,86 @@ void LayoutSyncTest::aMainDragAcrossMonitorsKeepsTheSnappedArrangement() {
   }
 }
 
-void LayoutSyncTest::aSmallerDestinationFitsTheClusterAsAWhole() {
+void LayoutSyncTest::aSmallerDestinationPreservesTheDroppedArrangement() {
   FakeDesktop desktop(QRect(0, 0, 4480, 1440));
   desktop.setWorkArea(QRect(0, 25, 2560, 1379));
   desktop.setWorkAreaForScreen(QRect(2560, 0, 1920, 900), QRect(2560, 25, 1920, 839));
   LayoutSync layout(playlistDockedRightOfMain(), 100);
   layout.setSurfaces(&desktop);
-  layout.docking().move(WindowId::main, QPointF(600, 300), false, false);
   layout.place();
+  const QPoint start = desktop.placementOf(WindowId::main).screen.topLeft();
+  layout.moveNativeDrag(WindowId::main, visibleFrames(desktop), QPoint(600, 300) - start, false, true);
 
-  layout.docking().move(WindowId::main, QPointF(2580, 300), false, false);
+  layout.moveNativeDrag(WindowId::main, visibleFrames(desktop), QPoint(1980, 0), false, true);
+
+  // Both title bars are reachable. The playlist can extend below the Dock.
+  QCOMPARE(desktop.placementOf(WindowId::main).screen.topLeft(), QPoint(2580, 300));
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(3405, 300, 1073, 696));
+  QCOMPARE(layout.layout().dockEdges.size(), 2);
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(3405, 300, 1073, 696));
+  QCOMPARE(layout.layout().dockEdges.size(), 2);
+}
+
+void LayoutSyncTest::aCarriedFittedPlaylistKeepsItsSizeThroughDropAndShade() {
+  FakeDesktop desktop(QRect(0, 0, 3840, 1440));
+  desktop.setWorkArea(QRect(0, 0, 1920, 900));
+  desktop.setWorkAreaForScreen(QRect(1920, 0, 1920, 1440), QRect(1920, 0, 1920, 1440));
+  LayoutSync layout(defaultCluster(), 75);
+  layout.setSurfaces(&desktop);
   layout.fitClusterToHost();
   layout.place();
 
-  // The arrangement fits the smaller monitor after one translation. Pulling
-  // only the playlist above its Dock would break the shared top edge.
-  QCOMPARE(desktop.placementOf(WindowId::main).screen.topLeft(), QPoint(2580, 168));
-  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(3405, 168, 1073, 696));
-  QCOMPARE(layout.layout().dockEdges.size(), 2);
+  const auto frames = visibleFrames(desktop);
+  QCOMPARE(frames.value(WindowId::playlist), QRect(0, 522, 805, 378));
+  layout.moveNativeDrag(WindowId::main, frames, {2000, 0}, false, true);
+  const QRect dropped(2000, 522, 805, 378);
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, dropped);
+  layout.docking().setShaded(WindowId::playlist, true);
   layout.place();
-  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(3405, 168, 1073, 696));
-  QCOMPARE(layout.layout().dockEdges.size(), 2);
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(2000, 522, 805, 32));
+  layout.docking().setShaded(WindowId::playlist, false);
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, dropped);
+  QCOMPARE(layout.docking().canvasSize(WindowId::playlist), QSizeF(1073, 696));
+
+  layout.fitClusterToHost();
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(2000, 522, 805, 522));
 }
 
-void LayoutSyncTest::aShorterMonitorFitsThePlaylistWithoutBreakingTheVerticalStack() {
-  const QRect left(0, 0, 1920, 1440);
-  const QRect right(1920, 0, 1920, 900);
-  FakeDesktop desktop(left.united(right));
-  desktop.setWorkArea(left.adjusted(0, 25, 0, 0));
-  desktop.setWorkAreaForScreen(right, right.adjusted(0, 25, 0, 0));
-
-  DockLayout dock = defaultCluster();
-  dock.dockEdges = {{WindowId::equalizer, WindowId::main, aoide::DockSide::top},
-                    {WindowId::playlist, WindowId::equalizer, aoide::DockSide::top}};
-  LayoutSync layout(dock, 75);
+void LayoutSyncTest::anEmbeddedDragUsesTheFittedPlaylistAndStaysWithinItsContainer() {
+  const QRect container(0, 0, 1920, 900);
+  FakeDesktop desktop(container);
+  desktop.setWorkArea(container);
+  LayoutSync layout(defaultCluster(), 75);
   layout.setSurfaces(&desktop);
-  const auto drag = [&](QPoint position) {
-    layout.docking().move(WindowId::main, layout.nativeToLogical(position), false, false);
-    layout.fitClusterToHost();
-    layout.place();
-  };
-  for (int y : {50, 350}) {
-    drag({1919, y});
-    drag({1920, y});
-    const QRect eq = desktop.placementOf(WindowId::equalizer).screen;
-    const QRect pl = desktop.placementOf(WindowId::playlist).screen;
-    QCOMPARE(pl.top(), eq.bottom() + 1);
-    QCOMPARE(pl.bottom(), right.bottom());
-    QVERIFY(pl.height() >= aoide::zoomed(layout.playlistMinSize(), 75).height());
-    QCOMPARE(layout.layout().dockEdges.size(), 2);
+  layout.fitClusterToHost();
+  layout.place();
 
-    drag({100, y});
-    QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(100, y + 522, 805, 522));
-    QCOMPARE(layout.layout().dockEdges.size(), 2);
-  }
+  const auto frames = visibleFrames(desktop);
+  const QRect playlist = frames.value(WindowId::playlist);
+  QCOMPARE(playlist, QRect(0, 522, 805, 378));
+  layout.moveEmbeddedDrag(WindowId::playlist, playlist, {5, 0}, false, false);
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(5, 522, 805, 378));
+  layout.moveEmbeddedDrag(WindowId::playlist, playlist, {2000, 300}, false, true);
+  layout.place();
+  const QRect atRightEdge(1115, 522, 805, 378);
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, atRightEdge);
+  QCOMPARE(desktop.placementOf(WindowId::main).screen, frames.value(WindowId::main));
+  QCOMPARE(desktop.placementOf(WindowId::equalizer).screen, frames.value(WindowId::equalizer));
+
+  // Approach main from above. Only the displayed playlist bottom lies within
+  // snapping distance; its chosen 522-pixel height would miss by 144 pixels.
+  layout.setNativeFrame(WindowId::main, QRect(100, 430, 619, 261));
+  layout.moveEmbeddedDrag(WindowId::playlist, atRightEdge, QPoint(105, 55) - atRightEdge.topLeft(),
+                          false, true);
+  QCOMPARE(desktop.placementOf(WindowId::playlist).screen, QRect(100, 52, 805, 378));
+  QCOMPARE(desktop.placementOf(WindowId::main).screen, QRect(100, 430, 619, 261));
+  QCOMPARE(layout.docking().canvasSize(WindowId::playlist), QSizeF(1073, 696));
 }
 
-void LayoutSyncTest::aDockedEqualizerRemainsReachableAcrossAMonitorGap() {
+void LayoutSyncTest::aReleaseRecoversOnlyTheMissingTitleAndCanUseEitherScreen() {
   const QRect left(0, 0, 1920, 1440);
   const QRect right(1920, 0, 1920, 900);
   FakeDesktop desktop(left.united(right));
@@ -1343,18 +1371,49 @@ void LayoutSyncTest::aDockedEqualizerRemainsReachableAcrossAMonitorGap() {
   LayoutSync layout(dock, 75);
   layout.setSurfaces(&desktop);
 
-  for (int x : {100, 900, 1300, 1600, 1640, 1800, 2100, 100}) {
-    layout.docking().move(WindowId::main, layout.nativeToLogical({x, 800}), false, false);
-    layout.fitClusterToHost();
-    layout.place();
-    const QRect main = desktop.placementOf(WindowId::main).screen;
-    const QRect eq = desktop.placementOf(WindowId::equalizer).screen;
-    const QRect handle(eq.topLeft(), QSize(500, 22));
-    QVERIFY(left.intersects(handle) || right.intersects(handle));
-    QCOMPARE(eq.topLeft() - main.topLeft(), QPoint(300, 261));
-    QCOMPARE(layout.layout().dockEdges.size(), 1);
-    if (x == 100) QCOMPARE(main.topLeft(), QPoint(x, 800));
-  }
+  layout.place();
+  const auto frames = visibleFrames(desktop);
+  // EQ's title still has room on the taller display although most of its
+  // frame hangs below the shorter one. Leave the whole arrangement as dropped.
+  const QPoint start = frames.value(WindowId::main).topLeft();
+  layout.moveNativeDrag(WindowId::main, frames, QPoint(1500, 800) - start, false, true);
+  QCOMPARE(desktop.placementOf(WindowId::main).screen.topLeft(), QPoint(1500, 800));
+  QCOMPARE(desktop.placementOf(WindowId::equalizer).screen.topLeft(), QPoint(1800, 1061));
+
+  const QPoint crossing = QPoint(2100, 800) - start;
+  layout.moveNativeDrag(WindowId::main, frames, crossing, false, false);
+  QCOMPARE(desktop.placementOf(WindowId::equalizer).screen.topLeft(), QPoint(2400, 1061));
+  layout.moveNativeDrag(WindowId::main, frames, crossing, false, true);
+  QCOMPARE(desktop.placementOf(WindowId::main).screen.topLeft(), QPoint(2100, 800));
+  // A 16-pixel square of the 32-pixel title strip can now be grabbed.
+  QCOMPARE(desktop.placementOf(WindowId::equalizer).screen.topLeft(), QPoint(2400, 884));
+  QVERIFY(layout.layout().dockEdges.isEmpty());
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::equalizer).screen.topLeft(), QPoint(2400, 884));
+}
+
+void LayoutSyncTest::aReopenedPanelNeedsADragHandleOnAConnectedScreen() {
+  const QRect left(0, 0, 1920, 1080);
+  const QRect right(1920, 0, 1920, 1080);
+  FakeDesktop desktop(left.united(right));
+  desktop.setWorkArea(left);
+  desktop.setWorkAreaForScreen(right, right);
+  DockLayout dock;
+  // The last 78 pixels of About contain the button cluster. Its draggable
+  // title is entirely offscreen even though the window intersects the display.
+  dock.about = {true, false, -402, 100, {}, {}};
+  LayoutSync layout(dock, 100);
+  layout.setSurfaces(&desktop);
+  layout.recoverNativeTitles({WindowId::about}, right);
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::about).screen, QRect(1539, 100, 480, 360));
+
+  // A handle that remains grabbable on the left screen stays there, even when
+  // reopened from the player on the right.
+  layout.setNativeFrame(WindowId::about, QRect(-381, 100, 480, 360));
+  layout.recoverNativeTitles({WindowId::about}, right);
+  layout.place();
+  QCOMPARE(desktop.placementOf(WindowId::about).screen, QRect(-381, 100, 480, 360));
 }
 
 void LayoutSyncTest::aCompanionOnTheUpperMonitorDoesNotHideMainsTitleBar() {

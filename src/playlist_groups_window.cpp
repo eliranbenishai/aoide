@@ -3,6 +3,7 @@
 #include "aoide_fonts.h"
 #include "aoide_metrics.h"
 #include "chrome_paint.h"
+#include "host_shell.h"
 #include "mockup_draw.h"
 #include "playlist_group_colors.h"
 #include "window_spec.h"
@@ -190,18 +191,24 @@ PlaylistGroupsWindow::~PlaylistGroupsWindow() {
 }
 
 void PlaylistGroupsWindow::setAppearance(const ChromeTokens& look, qreal zoomPercent,
-                                         QWidget* owner) {
+                                         QWidget* owner, bool refit) {
+  // A playback or skin refresh can arrive while the player is carrying this
+  // window over a display boundary. Its size belongs to that drag as well.
+  const bool fit = !appearanceReady_ || !isWindow() || refit ||
+                   !qFuzzyCompare(requestedZoom_, zoomPercent);
   owner_ = owner;
   requestedZoom_ = zoomPercent;
-  QSize available;
-  if (!isWindow() && parentWidget()) available = parentWidget()->contentsRect().size();
-  else if (owner && owner->screen()) {
-    if (const auto* display = editorScreen(this, owner)) {
-      available = display->availableGeometry().size();
+  qreal nextZoom = zoom_;
+  if (fit) {
+    QSize available;
+    if (!isWindow() && parentWidget()) available = parentWidget()->contentsRect().size();
+    else if (owner && owner->screen()) {
+      if (const auto* display = editorScreen(this, owner)) {
+        available = display->availableGeometry().size();
+      }
     }
+    nextZoom = fittedEditorZoom(snapZoomPercent(zoomPercent) / 100, available, names_.size());
   }
-  const qreal nextZoom = fittedEditorZoom(snapZoomPercent(zoomPercent) / 100, available,
-                                          names_.size());
   const QByteArray nextKey = editorAppearanceKey(look);
   const bool firstAppearance = !appearanceReady_;
   if (appearanceReady_ && nextKey == appearanceKey_ && qFuzzyCompare(nextZoom, zoom_)) {
@@ -273,16 +280,23 @@ void PlaylistGroupsWindow::placeWithinBounds(bool center) {
   } else {
     // A top-level Wayland surface is positioned by the compositor. The live
     // editor becomes an embedded widget before it is mapped there.
-    if (wayland_) return;
-    const QScreen* display = editorScreen(this, owner_, center);
+    if (wayland_ || !center) return;
+    const QScreen* display = editorScreen(this, owner_, true);
     const QRect bounds = display ? display->availableGeometry() : QRect();
-    if (center) {
-      const QPoint anchor = owner_ ? owner_->mapToGlobal(owner_->rect().center()) : bounds.center();
-      next = anchor - half;
-    }
-    next = boundedPosition(next, size(), bounds);
+    const QPoint anchor = owner_ ? owner_->mapToGlobal(owner_->rect().center()) : bounds.center();
+    next = boundedPosition(anchor - half, size(), bounds);
   }
   if (next != pos()) move(next);
+}
+
+void PlaylistGroupsWindow::keepTitleReachable(const QVector<QRect>& workAreas, QRect recoveryArea) {
+  if (!isWindow() || wayland_) return;
+  const QRect grip(mapToGlobal(QPoint()), QSize(qRound(title_.dragRight * zoom_),
+                                               qRound(title_.titleBar.height() * zoom_)));
+  QPoint delta = titleReachabilityDelta(grip, workAreas);
+  if (delta.isNull()) return;
+  if (!recoveryArea.isEmpty()) delta = titleReachabilityDelta(grip, {recoveryArea});
+  move(pos() + delta);
 }
 
 QVector<QString> PlaylistGroupsWindow::groupNames() const { return validNames_; }
@@ -424,16 +438,18 @@ void PlaylistGroupsWindow::mousePressEvent(QMouseEvent* event) {
   QWidget::mousePressEvent(event);
 }
 
+void PlaylistGroupsWindow::moveToDragPoint(QPoint global) {
+  QPoint next = global - dragOffset_;
+  if (!isWindow() && parentWidget()) {
+    next = boundedPosition(parentWidget()->mapFromGlobal(global) - dragOffset_, size(),
+                           parentWidget()->contentsRect());
+  }
+  if (next != pos()) move(next);
+}
+
 void PlaylistGroupsWindow::mouseMoveEvent(QMouseEvent* event) {
   if (dragging_ && (event->buttons() & Qt::LeftButton)) {
-    QPoint next;
-    if (!isWindow() && parentWidget()) {
-      next = parentWidget()->mapFromGlobal(event->globalPosition().toPoint()) - dragOffset_;
-      next = boundedPosition(next, size(), parentWidget()->contentsRect());
-    } else {
-      next = event->globalPosition().toPoint() - dragOffset_;
-    }
-    if (next != pos()) move(next);
+    moveToDragPoint(event->globalPosition().toPoint());
     event->accept();
     return;
   }
@@ -441,7 +457,15 @@ void PlaylistGroupsWindow::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void PlaylistGroupsWindow::mouseReleaseEvent(QMouseEvent* event) {
-  if (event->button() == Qt::LeftButton) dragging_ = false;
+  if (dragging_ && event->button() == Qt::LeftButton) {
+    moveToDragPoint(event->globalPosition().toPoint());
+    dragging_ = false;
+    if (isWindow()) {
+      QVector<QRect> workAreas;
+      for (QScreen* screen : QGuiApplication::screens()) workAreas.append(screen->availableGeometry());
+      keepTitleReachable(workAreas);
+    }
+  }
   QWidget::mouseReleaseEvent(event);
 }
 

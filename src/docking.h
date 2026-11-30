@@ -6,7 +6,6 @@
 
 #include <QPointF>
 #include <QRectF>
-#include <QSet>
 #include <QSizeF>
 #include <QVector>
 #include <optional>
@@ -53,10 +52,10 @@ class DockingCoordinator {
   void setSnapThreshold(double px) { snapThreshold_ = px; }
   double snapThreshold() const { return snapThreshold_; }
 
-  /// Moves one panel, or the whole cluster when [id] is main. `shiftUndock`
+  /// Moves one panel. The session selects companions for a player drag. `shiftUndock`
   /// breaks [id]'s dock edges whatever the distance, and leaves the panel where
   /// it was dropped instead of snapping it back.
-  void move(WindowId id, QPointF topLeft, bool shiftUndock, bool snap);
+  void move(WindowId id, QPointF topLeft, bool shiftUndock, bool snap, QSizeF movingSize = {});
   void resizePlaylist(QSizeF logical);
   /// Origin and chosen size together — a listener drag on a grip. Sets the
   /// same one-shot latch [move] does, so [place] will not un-overlap main.
@@ -69,15 +68,9 @@ class DockingCoordinator {
   /// If [id] sits on top of main (same origin or heavy overlap), park it at the
   /// default offset: EQ flush below main, playlist flush to main's right.
   void nudgeOffMainIfStacked(WindowId id);
-  /// Drop the dock edges whose panels are no longer touching, and say whether
-  /// any went. An edge is a claim about two logical rectangles, and until this
-  /// existed nothing re-checked it: a drag slow enough to stay under
-  /// [kPeelDelta] carried its edges away from the panel they name, and a clamp
-  /// onto a desktop that shrank moved panels the edges called flush. A stale
-  /// edge is worse than no edge, because [groupOf] then keeps the dock target
-  /// inside the dragged panel's own group, which excludes it as a snap target —
-  /// so the panel can neither hold its dock nor get it back.
-  bool validateEdges();
+  /// Remove obsolete contacts, including EQ-to-playlist edges from older settings.
+  /// A fitted playlist touches its neighbors at its displayed size.
+  bool validateEdges(QSizeF actualPlaylistSize = {});
   QRectF rectFor(WindowId id) const;
   /// The panel's logical canvas, ignoring windowshade — the size it goes back
   /// to. Only the playlist's varies.
@@ -95,9 +88,8 @@ class DockingCoordinator {
  private:
   bool hasEdge(WindowId id) const;
   DockSide opposite(DockSide side) const;
-  void trySnap(WindowId id);
+  void trySnap(WindowId id, QSizeF movingSize);
   bool overlapsOrNear1D(double a0, double a1, double b0, double b1) const;
-  QSet<WindowId> groupOf(WindowId id) const;
 
   DockLayout layout_;
   double snapThreshold_ = 20;

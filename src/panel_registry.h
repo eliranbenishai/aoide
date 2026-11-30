@@ -44,9 +44,8 @@ struct PanelSpec {
   /// Whether the listener can resize the panel, which is what makes the width
   /// and height on its frame mean anything. Only the playlist's do.
   bool resizable = false;
-  /// Whether the panel belongs to the docked cluster: it snaps to its
-  /// neighbours, keeps dock edges, and travels when main is dragged. Settings,
-  /// About, Skins and Track info float free of all of that.
+  /// Whether the panel participates in edge snapping. Main is the target
+  /// for EQ and playlist. Player-drag membership is determined by monitor.
   bool docks = false;
   /// Which side of main the panel is pushed out to when it would otherwise
   /// sit on top of it. Docked panels read this from the stacked-open nudge;

@@ -108,9 +108,10 @@ void HostShell::placePanels(const QVector<HostPanelPlacement>& panels) {
     if (!embedsPanels() && place.widget == primaryPanel_) {
       // The only child of the native primary window always starts at (0, 0).
       // An OS-adjusted window origin can no longer strand main outside its host.
-      setGeometry(place.screen);
-      place.widget->setGeometry(QRect(QPoint(), place.screen.size()));
-    } else {
+      if (geometry() != place.screen) setGeometry(place.screen);
+      const QRect local(QPoint(), place.screen.size());
+      if (place.widget->geometry() != local) place.widget->setGeometry(local);
+    } else if (place.widget->geometry() != place.screen) {
       place.widget->setGeometry(place.screen);
     }
     if (place.widget->isHidden()) place.widget->show();
@@ -239,7 +240,7 @@ void HostShell::closeEvent(QCloseEvent* event) {
 
 void HostShell::moveEvent(QMoveEvent* event) {
   QWidget::moveEvent(event);
-  if (!embedsPanels() && !placing_ && isVisible()) emit primaryMoved(pos());
+  if (!embedsPanels() && !placing_ && isVisible()) emit primaryMoved(mapToGlobal(QPoint()));
 }
 
 void HostShell::resizeEvent(QResizeEvent* event) {

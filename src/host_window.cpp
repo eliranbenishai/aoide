@@ -550,6 +550,15 @@ void HostWindow::showEvent(QShowEvent* event) {
   if (spec_.id != aoide::WindowId::main) emit extraMapped();
 }
 
+bool HostWindow::event(QEvent* event) {
+  if (draggingTitle_ && (event->type() == QEvent::UngrabMouse || event->type() == QEvent::Hide)) {
+    draggingTitle_ = false;
+    releasePointerIfHeld();
+    emit titleDragInterrupted();
+  }
+  return QWidget::event(event);
+}
+
 void HostWindow::hideEvent(QHideEvent* event) {
   hideChromeTooltipNow();
   // A panel hidden under the pointer gets no leaveEvent, so without this the
@@ -658,15 +667,15 @@ void HostWindow::mousePressEvent(QMouseEvent* event) {
     case aoide::TitleChromeLayout::Hit::drag:
       if (spec_.id == aoide::WindowId::main) {
         auto* shell = qobject_cast<HostShell*>(parentWidget());
-        if (shell && shell->embedsPanels() && shell->windowHandle() &&
-            shell->windowHandle()->startSystemMove()) {
+        if (shell && shell->embedsPanels()) {
+          if (shell->windowHandle()) shell->windowHandle()->startSystemMove();
           event->accept();
           return;
         }
       }
-      emit titleDragStarted();
       draggingTitle_ = true;
       grabOffset_ = event->globalPosition().toPoint() - nativeTopLeft();
+      emit titleDragStarted(event->globalPosition().toPoint());
       grabPointerIfAllowed();
       event->accept();
       return;
@@ -714,7 +723,7 @@ void HostWindow::mouseMoveEvent(QMouseEvent* event) {
   }
   if (draggingTitle_ && (event->buttons() & Qt::LeftButton)) {
     const QPoint newTopLeft = event->globalPosition().toPoint() - grabOffset_;
-    emit nativeMoved(newTopLeft);
+    emit titleDragged(newTopLeft);
     event->accept();
     return;
   }
@@ -735,11 +744,16 @@ void HostWindow::mouseMoveEvent(QMouseEvent* event) {
 }
 
 void HostWindow::mouseReleaseEvent(QMouseEvent* event) {
+  if (event->button() != Qt::LeftButton) {
+    QWidget::mouseReleaseEvent(event);
+    return;
+  }
   const bool wasResizing = resizingPlaylist_;
-  if (draggingTitle_ || resizingPlaylist_) releasePointerIfHeld();
-  if (draggingTitle_) {
-    draggingTitle_ = false;
-    emit titleDragFinished();
+  const bool wasDraggingTitle = draggingTitle_;
+  draggingTitle_ = false;
+  if (wasDraggingTitle || resizingPlaylist_) releasePointerIfHeld();
+  if (wasDraggingTitle) {
+    emit titleDragFinished(event->globalPosition().toPoint() - grabOffset_, event->modifiers());
   }
   resizingPlaylist_ = false;
   // A click that never moved would publish the widget's current rectangle,

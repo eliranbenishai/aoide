@@ -128,7 +128,7 @@ void HostWindowMoveTest::embeddedSiblingDragReportsLocalCoordinates() {
   const QPoint start(40, 350);
   shell.placePanels({{&main, QRect(QPoint(40, 30), main.size())},
                      {&eq, QRect(start, eq.size())}});
-  QSignalSpy moved(&eq, &HostWindow::nativeMoved);
+  QSignalSpy moved(&eq, &HostWindow::titleDragged);
   const QPoint press(100, 10);
   const QPoint delta(25, 35);
   QTest::mousePress(&eq, Qt::LeftButton, Qt::NoModifier, press);

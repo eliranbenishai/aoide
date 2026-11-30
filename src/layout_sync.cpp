@@ -8,8 +8,7 @@
 #include <QRegion>
 #include <QVector>
 #include <cmath>
-#include <iterator>
-#include <limits>
+#include <utility>
 
 namespace aoide {
 namespace {
@@ -189,50 +188,25 @@ void clearDockedSiblingsOfMain(QVector<PanelPlacement>& panels, QRect host, QSiz
   }
 }
 
-QRegion reachableTitleTranslations(const PanelPlacement& panel, qreal zoom,
-                                   const QVector<QRect>& workAreas, QRect host) {
-  const QRect frame = panel.screen;
-  const QSize logical(qRound(frame.width() / zoom), qRound(frame.height() / zoom));
-  const auto title = TitleChromeLayout::forWindow(panel.id, logical);
-  const QRect drag(frame.topLeft(), QSize(qRound(title.dragRight * zoom),
-                                          qRound(title.titleBar.height() * zoom)));
-  // Keep a square of draggable chrome available. Buttons on the right edge
-  // cannot serve as a handle. A title split across a seam can use either side.
-  const int grip = qMin(drag.width(), drag.height()) / 2;
-  QRegion choices;
-  for (const QRect& work : workAreas) {
-    if (work.isEmpty()) continue;
-    choices += QRect(QPoint(work.left() - drag.right() + grip - 1,
-                            work.top() - drag.bottom() + grip - 1),
-                     QPoint(work.right() - drag.left() - grip + 1,
-                            work.bottom() - drag.top() - grip + 1));
-  }
-  // place() has already fitted every visible frame to this envelope.
-  return choices.intersected(QRect(host.topLeft() - frame.topLeft(),
-                                   host.bottomRight() - frame.bottomRight()));
-}
-
-QPoint closestTranslation(const QRegion& choices) {
-  QPoint best;
-  qint64 bestDistance = std::numeric_limits<qint64>::max();
-  for (const QRect& choice : choices) {
-    const QPoint delta(qBound(choice.left(), 0, choice.right()),
-                       qBound(choice.top(), 0, choice.bottom()));
-    const qint64 distance = qint64(delta.x()) * delta.x() + qint64(delta.y()) * delta.y();
-    if (distance < bestDistance) {
-      best = delta;
-      bestDistance = distance;
-    }
-  }
-  return best;
-}
-
 }  // namespace
+
+QRect draggableTitle(WindowId id, QRect frame, qreal zoomPercent) {
+  const qreal zoom = zoomPercent / 100;
+  const QSize logical(qRound(frame.width() / zoom), qRound(frame.height() / zoom));
+  const auto title = TitleChromeLayout::forWindow(id, logical);
+  return QRect(frame.topLeft(), QSize(qRound(title.dragRight * zoom),
+                                     qRound(title.titleBar.height() * zoom)));
+}
 
 LayoutSync::LayoutSync(DockLayout layout, qreal zoomPercent)
     : docking_(std::move(layout)), zoomPercent_(zoomPercent) {}
 
-void LayoutSync::setPlaylistMinLogical(QSize min) { playlistMinLogical_ = min; }
+void LayoutSync::setPlaylistMinLogical(QSize min) {
+  playlistMinLogical_ = min;
+  if (placedPlaylistSize_.isValid()) {
+    placedPlaylistSize_ = placedPlaylistSize_.expandedTo(zoomed(min, zoomPercent_));
+  }
+}
 
 QPointF LayoutSync::nativeToLogical(QPoint native) const {
   const qreal z = zoomPercent_ / 100.0;
@@ -252,6 +226,13 @@ QRect LayoutSync::nativeFrameRect(WindowId id) const {
   const WindowFrame& f = docking_.layout().frameOf(id);
   const QRect wanted(logicalToNative(QPointF(f.left, f.top)), nativeSize);
   if (id != WindowId::playlist) return wanted;
+  if (placement_ != Placement::fitCluster && !fitOnNextPlace_) {
+    if (placedPlaylistSize_.isValid()) {
+      nativeSize = placedPlaylistSize_;
+      if (f.shaded) nativeSize.setHeight(wanted.height());
+    }
+    return QRect(wanted.topLeft(), nativeSize);
+  }
   // Position stays the frame's. Size is derived so a chosen canvas larger
   // than this desktop still reads as a rectangle that fits — a clamp is a
   // placement, not a resize.
@@ -270,6 +251,64 @@ void LayoutSync::setNativeFrame(WindowId id, QRect native) {
   const QPointF logical = nativeToLogical(native.topLeft());
   f.left = logical.x();
   f.top = logical.y();
+}
+
+void LayoutSync::rememberPlaylistSize(QSize native) {
+  if (docking_.layout().playlist.shaded) {
+    // The strip reports its displayed width but has no unshaded height.
+    const QSize chosen = zoomed(docking_.canvasSize(WindowId::playlist).toSize(), zoomPercent_);
+    native.setHeight(placedPlaylistSize_.isValid() ? placedPlaylistSize_.height() : chosen.height());
+  }
+  placedPlaylistSize_ = native;
+}
+
+void LayoutSync::moveSubwindow(WindowId id, QRect frame, bool shiftUndock, bool drop) {
+  if (id == WindowId::playlist) rememberPlaylistSize(frame.size());
+  docking_.move(id, nativeToLogical(frame.topLeft()), shiftUndock, drop,
+                QSizeF(frame.size()) / (zoomPercent_ / 100));
+}
+
+void LayoutSync::moveEmbeddedDrag(WindowId id, QRect startFrame, QPoint delta,
+                                  bool shiftUndock, bool drop) {
+  // Main's drag belongs to the compositor and has no container-local offset.
+  if (id == WindowId::main) return;
+  placement_ = Placement::preserveEmbeddedFrames;
+  fitOnNextPlace_ = false;
+  moveSubwindow(id, clampRectToHost(startFrame.translated(delta), hostRect()), shiftUndock, drop);
+  place();
+}
+
+void LayoutSync::moveNativeDrag(WindowId dragged, const QHash<WindowId, QRect>& startFrames,
+                                QPoint delta, bool shiftUndock, bool drop) {
+  placement_ = Placement::preserveNativeFrames;
+  fitOnNextPlace_ = false;
+  for (auto it = startFrames.cbegin(); it != startFrames.cend(); ++it) {
+    const WindowId id = it.key();
+    const QRect frame = it.value().translated(delta);
+    if (id == dragged && id != WindowId::main) {
+      moveSubwindow(id, frame, shiftUndock, drop);
+    } else {
+      if (id == WindowId::playlist) rememberPlaylistSize(frame.size());
+      setNativeFrame(id, frame);
+    }
+  }
+  if (drop) recoverNativeTitles(startFrames.keys());
+  place();
+}
+
+void LayoutSync::recoverNativeTitles(const QVector<WindowId>& ids, QRect fallbackWorkArea) {
+  placement_ = Placement::preserveNativeFrames;
+  fitOnNextPlace_ = false;
+  if (!surfaces_) return;
+  const QVector<QRect> areas = surfaces_->workAreas();
+  for (WindowId id : ids) {
+    const QRect frame = nativeFrameRect(id);
+    const QRect title = draggableTitle(id, frame, zoomPercent_);
+    QPoint delta = titleReachabilityDelta(title, areas);
+    if (delta.isNull()) continue;
+    if (!fallbackWorkArea.isEmpty()) delta = titleReachabilityDelta(title, {fallbackWorkArea});
+    setNativeFrame(id, frame.translated(delta));
+  }
 }
 
 QRect LayoutSync::hostRect() const { return surfaces_ ? surfaces_->hostRect() : QRect(); }
@@ -333,6 +372,7 @@ bool LayoutSync::setZoomPercent(qreal percent) {
   const QPointF main = docking_.rectFor(WindowId::main).topLeft();
   const QPoint anchor = logicalToNative(main);
   zoomPercent_ = percent;
+  placedPlaylistSize_ = {};
   // Absolute desktop coordinates include the monitor origin. Scale offsets
   // around the player so a change of canvas size keeps it on its display.
   const QPointF correction = nativeToLogical(anchor) - main;
@@ -362,6 +402,8 @@ void LayoutSync::nudgeFreestandingClearOfMain(WindowId id) {
 }
 
 void LayoutSync::clampToHost(WindowId id) {
+  // An explicit resize supplies a fresh chosen canvas. Discard its old fit.
+  if (id == WindowId::playlist) placedPlaylistSize_ = {};
   const QRect host = hostRect();
   if (host.isEmpty()) return;
   setNativeFrame(id, clampRectToHost(nativeFrameRect(id), host));
@@ -369,6 +411,7 @@ void LayoutSync::clampToHost(WindowId id) {
     const QRect hosted = nativeFrameRect(id);
     const QRect work = spanningWorkAreaFor(hosted);
     const QRect gripped = clampPlaylistGripToWorkArea(hosted, work);
+    if (placement_ != Placement::fitCluster) rememberPlaylistSize(gripped.size());
     if (gripped.topLeft() != hosted.topLeft()) setNativeFrame(id, gripped);
   }
   // A sibling parked under the same strip is stranded the same way main is:
@@ -378,6 +421,8 @@ void LayoutSync::clampToHost(WindowId id) {
 }
 
 void LayoutSync::fitClusterToHost() {
+  fitOnNextPlace_ = true;
+  placedPlaylistSize_ = {};
   const QRect host = hostRect();
   if (host.isEmpty()) return;
   const QRect work = spanningWorkAreaFor(clusterNativeRect());
@@ -387,8 +432,8 @@ void LayoutSync::fitClusterToHost() {
   rects.reserve(ids.size());
   for (WindowId id : ids) rects.push_back(nativeFrameRect(id));
   auto delta = clusterDeltaToFit(rects, bounds);
-  // When the chosen playlist is too large, keep enough room for its minimum
-  // before placing the stack. This lets a low drag translate the whole group.
+  // When the chosen playlist is too large, reserve its minimum size before
+  // placing the stack at the new zoom or container size.
   const auto playlist = ids.indexOf(WindowId::playlist);
   if (!delta && !work.isEmpty() && playlist >= 0) {
     QVector<QRect> atMinimum = rects;
@@ -401,9 +446,8 @@ void LayoutSync::fitClusterToHost() {
   if (!delta) delta = clusterDeltaToFit(rects, host);
   if (delta) {
     if (!delta->isNull()) {
-      // Only visible panels decide how far the cluster has to move, but a hidden
-      // one still rides along: a main drag already carries it, and leaving it
-      // behind here would walk it out of the cluster one correction at a time.
+      // During an explicit layout fit, hidden frames share the correction
+      // without contributing to the space the visible arrangement needs.
       for (WindowId id : allPanelIds()) {
         setNativeFrame(id, nativeFrameRect(id).translated(*delta));
       }
@@ -453,7 +497,11 @@ void LayoutSync::keepTitlesReachable(QVector<PanelPlacement>& panels, QRect host
   for (qsizetype i = 0; i < panels.size(); ++i) {
     const auto& panel = panels[i];
     if (!panel.visible || (!wholeGroup && panel.id != *moved)) continue;
-    choices[i] = reachableTitleTranslations(panel, zoomPercent_ / 100, areas, host);
+    // An explicit fit has already brought every frame into the host envelope.
+    const QRect frame = panel.screen;
+    choices[i] = reachableTitleTranslations(draggableTitle(panel.id, frame, zoomPercent_), areas)
+                     .intersected(QRect(host.topLeft() - frame.topLeft(),
+                                        host.bottomRight() - frame.bottomRight()));
     shared = shared ? shared->intersected(choices[i]) : choices[i];
   }
   if (!shared || shared->contains(QPoint())) return;
@@ -478,8 +526,7 @@ void LayoutSync::place() {
   }
   placing_ = true;
   docking_.ensureMainVisible();
-  const QRect host = surfaces_->hostRect();
-  const QRect work = spanningWorkAreaFor(clusterNativeRect());
+  const bool fit = placement_ == Placement::fitCluster || fitOnNextPlace_;
   // A title-bar drag always moves then places. Clearing main here would pull
   // the sibling off the rectangle the listener just chose.
   const auto moved = docking_.takeUserMoved();
@@ -499,21 +546,31 @@ void LayoutSync::place() {
     if (panel.visible) panel.screen = nativeFrameRect(id);
     panels.push_back(panel);
   }
-  if (clearMain || moved == WindowId::main) {
-    const QSize playlistMin = zoomed(playlistMinLogical_, zoomPercent_);
-    shrinkPlaylistToFitWork(panels, work, playlistMin);
+  if (fit) {
+    const QRect host = surfaces_->hostRect();
+    const QRect work = spanningWorkAreaFor(clusterNativeRect());
+    if (clearMain || moved == WindowId::main) {
+      const QSize playlistMin = zoomed(playlistMinLogical_, zoomPercent_);
+      shrinkPlaylistToFitWork(panels, work, playlistMin);
+    }
+    for (PanelPlacement& panel : panels) {
+      if (!panel.visible) continue;
+      if (!host.isEmpty()) panel.screen = clampRectToHost(panel.screen, host);
+      if (panel.id != WindowId::playlist) continue;
+      panel.screen = clampPlaylistGripToWorkArea(panel.screen, work);
+    }
+    if (clearMain && !host.isEmpty()) {
+      clearDockedSiblingsOfMain(panels, host, zoomed(playlistMinLogical_, zoomPercent_),
+                               work);
+    }
+    keepTitlesReachable(panels, host, moved);
+  } else if (placement_ == Placement::preserveEmbeddedFrames) {
+    const QRect container = hostRect();
+    for (auto& panel : panels) {
+      if (panel.visible) panel.screen = clampRectToHost(panel.screen, container);
+    }
   }
-  for (PanelPlacement& panel : panels) {
-    if (!panel.visible) continue;
-    if (!host.isEmpty()) panel.screen = clampRectToHost(panel.screen, host);
-    if (panel.id != WindowId::playlist) continue;
-    panel.screen = clampPlaylistGripToWorkArea(panel.screen, work);
-  }
-  if (clearMain && !host.isEmpty()) {
-    clearDockedSiblingsOfMain(panels, host, zoomed(playlistMinLogical_, zoomPercent_),
-                             work);
-  }
-  keepTitlesReachable(panels, host, moved);
+  QSizeF displayedPlaylist;
   for (PanelPlacement& panel : panels) {
     const QSizeF canvas = docking_.canvasSize(panel.id);
     if (panel.visible) {
@@ -530,12 +587,14 @@ void LayoutSync::place() {
       if (panel.screen.topLeft() != wanted.topLeft()) setNativeFrame(panel.id, panel.screen);
     }
     if (panel.id == WindowId::playlist && panel.visible) {
+      rememberPlaylistSize(panel.screen.size());
       // The playlist paints at whatever logical size it is handed. The fitted
       // screen rectangle is what actually sits on the desktop, so the canvas
       // has to be that size too — otherwise the panel paints at the chosen
       // size and is placed at another.
       const qreal z = zoomPercent_ / 100.0;
-      const int fittedW = qRound(panel.screen.width() / z);
+      displayedPlaylist = QSizeF(panel.screen.size()) / z;
+      const int fittedW = qRound(displayedPlaylist.width());
       const int fittedH =
           panel.shaded ? qRound(canvas.height()) : qRound(panel.screen.height() / z);
       panel.logicalSize = QSize(fittedW, fittedH);
@@ -548,7 +607,8 @@ void LayoutSync::place() {
   // can be checked against the frames it describes. The check comes after the
   // clamp above, because the desktop overruling a panel is one of the ways an
   // edge stops being true without anybody dragging anything.
-  docking_.validateEdges();
+  docking_.validateEdges(displayedPlaylist);
+  fitOnNextPlace_ = false;
   surfaces_->placePanels(panels);
   placing_ = false;
 }

@@ -986,37 +986,6 @@ int main() {
     aoide::DockLayout layout;
     layout.main = {true, false, 0, 0, {}, {}};
     layout.equalizer = {true, false, 0, 348, {}, {}};
-    layout.playlist = {true, false, 0, 696, {}, {}};
-    layout.dockEdges = {{aoide::WindowId::main, aoide::WindowId::equalizer, aoide::DockSide::bottom}};
-    aoide::DockingCoordinator dock(layout);
-    dock.move(aoide::WindowId::main, QPointF(40, 20), false, false);
-    REQUIRE_EQ(dock.layout().main.left, 40.0);
-    REQUIRE_EQ(dock.layout().main.top, 20.0);
-    REQUIRE_EQ(dock.layout().equalizer.left, 40.0);
-    REQUIRE_EQ(dock.layout().equalizer.top, 368.0);
-    REQUIRE_EQ(dock.layout().playlist.left, 40.0);
-    REQUIRE_EQ(dock.layout().playlist.top, 716.0);
-    REQUIRE_EQ(dock.layout().settings.left, 900.0);
-    REQUIRE_EQ(dock.layout().settings.top, 60.0);
-    REQUIRE_EQ(dock.layout().about.left, 900.0);
-    REQUIRE_EQ(dock.layout().about.top, 500.0);
-  }
-
-  {
-    aoide::DockLayout layout;
-    layout.main = {true, false, 100, 100, {}, {}};
-    layout.equalizer = {true, false, 100, 448, {}, {}};
-    aoide::DockingCoordinator dock(layout);
-    dock.setSnapThreshold(20);
-    dock.move(aoide::WindowId::main, QPointF(130, 110), false, false);
-    REQUIRE_EQ(dock.layout().equalizer.left, 130.0);
-    REQUIRE_EQ(dock.layout().equalizer.top, 458.0);
-  }
-
-  {
-    aoide::DockLayout layout;
-    layout.main = {true, false, 0, 0, {}, {}};
-    layout.equalizer = {true, false, 0, 348, {}, {}};
     aoide::DockingCoordinator dock(layout);
     dock.move(aoide::WindowId::equalizer, QPointF(40, 20), false, false);
     REQUIRE_EQ(dock.layout().main.left, 0.0);
@@ -1026,8 +995,7 @@ int main() {
   }
 
   {
-    // A crawl of two logical pixels is under the peel delta, so the dock edge
-    // holds and the panel keeps the group it is in.
+    // Dropping close to main restores the snapped position even after a small drag.
     aoide::DockLayout layout;
     layout.main = {true, false, 0, 0, {}, {}};
     layout.equalizer = {true, false, 0, 348, {}, {}};
@@ -1037,9 +1005,8 @@ int main() {
     aoide::DockingCoordinator dock(layout);
     dock.setSnapThreshold(20);
     dock.move(aoide::WindowId::equalizer, QPointF(2, 350), false, true);
-    REQUIRE_EQ(dock.layout().dockEdges.size(), 1);
-    REQUIRE_EQ(dock.layout().equalizer.left, 2.0);
-    REQUIRE_EQ(dock.layout().equalizer.top, 350.0);
+    REQUIRE_EQ(dock.layout().equalizer.left, 0.0);
+    REQUIRE_EQ(dock.layout().equalizer.top, 348.0);
 
     // Shift undocks the same crawl: the edge goes at once, and the drop is left
     // where the listener put it instead of snapping back onto main.
@@ -1078,7 +1045,25 @@ int main() {
     dock.setSnapThreshold(20);
     dock.move(aoide::WindowId::equalizer, QPointF(0, 358), false, true);
     REQUIRE_EQ(dock.layout().equalizer.top, 348.0);
-    REQUIRE_EQ(dock.layout().equalizer.left, 5.0);
+    REQUIRE_EQ(dock.layout().equalizer.left, 0.0);
+  }
+
+  {
+    // A manually arranged stack can survive an upgrade from EQ-to-PL snapping.
+    // Dropping PL close to EQ's bottom edge must leave the gap the listener chose.
+    using aoide::WindowId;
+    aoide::DockLayout layout;
+    layout.main = {true, false, 0, 0, {}, {}};
+    layout.equalizer = {true, false, 0, 348, {}, {}};
+    layout.playlist = {true, false, 0, 696, {}, {}};
+    layout.dockEdges = {{WindowId::playlist, WindowId::equalizer, aoide::DockSide::top}};
+    aoide::DockingCoordinator dock(layout);
+    dock.validateEdges();
+    REQUIRE(dock.layout().dockEdges.isEmpty());
+    dock.move(WindowId::playlist, QPointF(0, 702), false, true);
+    REQUIRE_EQ(dock.rectFor(WindowId::playlist).topLeft(), QPointF(0, 702));
+    REQUIRE_EQ(dock.rectFor(WindowId::equalizer).topLeft(), QPointF(0, 348));
+    REQUIRE(dock.layout().dockEdges.isEmpty());
   }
 
   {

@@ -78,6 +78,8 @@ class PlaylistGroupsWindowTest : public QObject {
   void aoideWindowKeepsEveryGroupUsableAtEachZoom_data();
   void aoideWindowKeepsEveryGroupUsableAtEachZoom();
   void ownerPlacesAnEditorThatFitsTheWorkArea();
+  void refreshAndReopenPreserveAReachableProtrudingEditor();
+  void nativeEditorRecoversOnlyItsTitleAfterRelease();
   void embeddedEditorFitsAndDragsWithinItsContainer();
   void cornersUseTheSameFrameAsOtherAoideWindows();
   void windowUsesTheCurrentSkinAndPreservesGroupColors();
@@ -177,6 +179,48 @@ void PlaylistGroupsWindowTest::ownerPlacesAnEditorThatFitsTheWorkArea() {
   // offscreen results make no claim about desktop compositor move behavior.
   QVERIFY(available.contains(QRect(window.mapToGlobal(QPoint()), window.size())));
   QVERIFY(available.contains(QRect(last->mapToGlobal(QPoint()), last->size())));
+}
+
+void PlaylistGroupsWindowTest::refreshAndReopenPreserveAReachableProtrudingEditor() {
+  QWidget owner;
+  owner.show();
+  const auto look = aoide::ChromeTokens::builtin();
+  aoide::PlaylistGroupsWindow window(groups(), look, 100, &owner);
+  window.show();
+  const QRect work = owner.screen()->availableGeometry();
+  const QPoint drop(work.right() - 100, work.top() + 30);
+  window.move(drop);
+  window.setAppearance(look, 100, &owner);
+  QCOMPARE(window.pos(), drop);
+  window.close();
+  window.show();
+  QCOMPARE(window.pos(), drop);
+}
+
+void PlaylistGroupsWindowTest::nativeEditorRecoversOnlyItsTitleAfterRelease() {
+  QWidget owner;
+  owner.show();
+  aoide::PlaylistGroupsWindow window(groups(), aoide::ChromeTokens::builtin(), 100, &owner);
+  window.show();
+  const QPoint ownerStart = owner.pos();
+  const QRect work = owner.screen()->availableGeometry();
+  const QPoint grab(25, 10);
+  QMouseEvent press(QEvent::MouseButtonPress, QPointF(grab), QPointF(window.mapToGlobal(grab)),
+                    Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(&window, &press);
+  const QPoint outside(work.right() + 100, work.top() + 50);
+  QMouseEvent move(QEvent::MouseMove, QPointF(window.mapFromGlobal(outside + grab)),
+                   QPointF(outside + grab), Qt::NoButton, Qt::LeftButton, Qt::NoModifier);
+  QApplication::sendEvent(&window, &move);
+  QCOMPARE(window.pos(), outside);
+  const QPoint releaseAt = outside + grab + QPoint(0, 20);
+  QMouseEvent release(QEvent::MouseButtonRelease, QPointF(window.mapFromGlobal(releaseAt)),
+                      QPointF(releaseAt), Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+  QApplication::sendEvent(&window, &release);
+  QCOMPARE(window.y(), outside.y() + 20);
+  QVERIFY(work.contains(window.pos()));
+  QVERIFY(!work.contains(window.frameGeometry()));
+  QCOMPARE(owner.pos(), ownerStart);
 }
 
 void PlaylistGroupsWindowTest::cornersUseTheSameFrameAsOtherAoideWindows() {

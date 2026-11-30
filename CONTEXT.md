@@ -78,7 +78,7 @@ The single running Aoide instance shared by all six panels. Playback, playlist, 
 _Avoid_: separate apps per panel, separate playback engines per window
 
 **Docking** / **dock group**:
-Winamp-style edge snapping among main, equalizer and playlist; settings, about and skins never snap. Dragging main moves the cluster, while dragging another panel moves only that panel; on Wayland the cluster travels in its host window and panel docking stays inside it.
+Edge snapping from the equalizer or playlist to the player on release. On native desktops, the player carries every visible subwindow fully contained on the monitor where the drag starts. Docked and freestanding windows both follow this rule. Each subwindow can be dragged individually. Wayland carries the panels in its host window and keeps docking inside it.
 _Avoid_: OS snap layouts, docking settings/about/skins, requiring independent-window docking on native Wayland
 
 **Playlist**:

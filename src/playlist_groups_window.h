@@ -31,7 +31,9 @@ class PlaylistGroupsWindow final : public QWidget {
   ~PlaylistGroupsWindow() override;
 
   QVector<QString> groupNames() const;
-  void setAppearance(const ChromeTokens& look, qreal zoomPercent, QWidget* owner);
+  void setAppearance(const ChromeTokens& look, qreal zoomPercent, QWidget* owner,
+                     bool refit = false);
+  void keepTitleReachable(const QVector<QRect>& workAreas, QRect recoveryArea = {});
 
  signals:
   void groupNameChanged(int groupId, const QString& name);
@@ -49,6 +51,7 @@ class PlaylistGroupsWindow final : public QWidget {
  private:
   void finishEdit(int index);
   void placeWithinBounds(bool center);
+  void moveToDragPoint(QPoint global);
   void rebuildFrame();
   void animateClose();
 

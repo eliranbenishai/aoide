@@ -4,6 +4,7 @@
 #include "aoide_metrics.h"
 #include "window_spec.h"
 
+#include <QHash>
 #include <QPoint>
 #include <QPointF>
 #include <QRect>
@@ -14,6 +15,9 @@
 #include <optional>
 
 namespace aoide {
+
+/// Draggable part of the painted title strip in the frame's coordinate space.
+QRect draggableTitle(WindowId id, QRect frame, qreal zoomPercent);
 
 /// One panel's share of a placement pass.
 struct PanelPlacement {
@@ -113,6 +117,20 @@ class LayoutSync {
   /// the listener chose has to outlive the desktop it was placed on.
   void setNativeFrame(WindowId id, QRect native);
 
+  /// Native title drags carry only the mapped frames selected at press time.
+  /// Every update is measured from that same snapshot. A drop can snap the
+  /// dragged subwindow and restores a grip only on participants that lost it.
+  void moveNativeDrag(WindowId dragged, const QHash<WindowId, QRect>& startFrames,
+                      QPoint delta, bool shiftUndock, bool drop);
+
+  /// A secondary title inside the Wayland container drags its displayed frame.
+  /// The container bounds its position, including any snap on release.
+  void moveEmbeddedDrag(WindowId id, QRect startFrame, QPoint delta, bool shiftUndock, bool drop);
+
+  /// Use native window positions as placed. Recover only stranded titles;
+  /// a reopened window can prefer main's display if its monitor disappeared.
+  void recoverNativeTitles(const QVector<WindowId>& ids, QRect fallbackWorkArea = {});
+
   /// One-shot: if a freestanding panel sits on main, park it on a side of main
   /// that fits in the host (and the work area, when known). Prefers the panel's
   /// [parkSide]. Leaves it put when no side fits. Not called from [place] —
@@ -141,6 +159,8 @@ class LayoutSync {
   bool placing() const { return placing_; }
 
  private:
+  void rememberPlaylistSize(QSize native);
+  void moveSubwindow(WindowId id, QRect frame, bool shiftUndock, bool drop);
   QRect hostRect() const;
   QRect spanningWorkAreaFor(QRect panelsNative) const;
   void keepTitlesReachable(QVector<PanelPlacement>& panels, QRect host,
@@ -152,6 +172,11 @@ class LayoutSync {
   QSet<WindowId> suppressed_;
   qreal zoomPercent_ = kDefaultZoomPercent;
   bool placing_ = false;
+  enum class Placement { fitCluster, preserveNativeFrames, preserveEmbeddedFrames };
+  Placement placement_ = Placement::fitCluster;
+  bool fitOnNextPlace_ = false;
+  // Last displayed unshaded size, including any fit from an explicit zoom.
+  QSize placedPlaylistSize_;
   QSize playlistMinLogical_ = kPlaylistMin;
 };
 

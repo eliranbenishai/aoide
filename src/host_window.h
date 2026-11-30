@@ -84,10 +84,13 @@ class HostWindow : public QWidget {
   void trackActivated(int index);
   void collectionRowActivated(int index);
   void playlistContextRequested(aoide::ChromeHit hit, QPoint logical);
-  void titleDragStarted();
-  void titleDragFinished();
+  void titleDragStarted(QPoint globalPress);
+  void titleDragged(QPoint topLeft);
+  void titleDragFinished(QPoint topLeft, Qt::KeyboardModifiers modifiers);
+  void titleDragInterrupted();
 
  protected:
+  bool event(QEvent* event) override;
   void paintEvent(QPaintEvent* event) override;
   void closeEvent(QCloseEvent* event) override;
   void showEvent(QShowEvent* event) override;
