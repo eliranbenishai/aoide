@@ -11,8 +11,9 @@ needs less integration but cannot supply the playlist browser.
 Neither service documents a public way to feed its subscription audio into
 Aoide's existing audio engine. A single queue combining both services also
 conflicts with [Spotify's developer policy](https://developer.spotify.com/policy).
-This review covers the public interfaces and Aoide's source. No live accounts
-or desktop sessions were tested.
+The [Mac WebEngine check](#spotify-web-playback-on-macos) ran Spotify's SDK
+without a Spotify account. Authenticated audio and remote control of other
+apps remain untested.
 
 ## Spotify playlists and streaming
 
@@ -48,8 +49,8 @@ and links back to Spotify.
 
 | Route | What the listener needs | What to verify |
 | --- | --- | --- |
-| [Spotify Connect](https://developer.spotify.com/personal/documentation/web-api/reference/get-a-users-available-devices) | Premium and a controllable device, such as the Spotify app running on the same Mac | **Start here.** Let the listener choose a device. Send its ID with the playlist and position. If the device disappears or is restricted, ask them to pick another. |
-| [Web Playback SDK](https://developer.spotify.com/business/documentation/web-playback-sdk) | Premium and a compatible browser player. The Spotify desktop app could stay closed. | The SDK creates a Connect device. Spotify lists supported browsers but gives no assurance for Qt WebEngine. Test actual encrypted playback and user-initiated starts in a packaged build. |
+| [Spotify Connect](https://developer.spotify.com/personal/documentation/web-api/reference/get-a-users-available-devices) | Premium and a controllable device, such as the Spotify app running on the same Mac | For an existing player, let the listener choose a device. Send its ID with the playlist and position. If the device disappears or is restricted, ask them to pick another. |
+| [Web Playback SDK](https://developer.spotify.com/business/documentation/web-playback-sdk) | Premium and a compatible browser player. The Spotify desktop app could stay closed. | Preferred route for playback without Spotify installed. The [Mac test](#spotify-web-playback-on-macos) found an external DRM dependency and missing AAC support. |
 | [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist) | A separate player that runs without a window on Linux, Apple silicon Macs and x86-64 Windows. [Setup](https://developer.spotify.com/personal/documentation/soloist/concepts/authentication) requires Premium, a personal key and initial pairing. | Its [local WebSocket](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api) accepts a playlist URI in normal mode. There is no documented starting offset. Test whether Connect exposes it as a controllable device. |
 
 Soloist is a [personal-use option](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers).
@@ -69,12 +70,91 @@ to libmpv. In Spotify mode, replace the [spectrum](../src/chrome_bodies.cpp)
 with cover art, disable local EQ, mono and output controls, and exclude
 Spotify tracks from local spin counts and M3U saves.
 
-**First test.** On a Mac with Spotify Premium, choose a private playlist
-containing a repeated song. Start the second occurrence, check that Next
-continues from the right place with shuffle off, then disconnect and resume
-the original local file. If closing the Spotify app is essential, test the
-SDK first. Test on a clean machine to find out which browser or DRM components
-the listener would have to install.
+### Spotify Web Playback on macOS
+
+**Finding, 22 December 2026.** The SDK loaded in a packaged Qt app without
+launching Spotify. Its [browser player](https://developer.spotify.com/personal/documentation/web-playback-sdk)
+can act as a Spotify Connect device itself. Spotify lists Safari and Chrome
+among supported browsers and makes no compatibility claim for Qt WebEngine.
+Hold off on a self-contained download. This Mac depended on Chrome's
+Widevine component, and the stock Qt build rejected AAC.
+
+**Test setup.** A disposable arm64 Qt Widgets app on macOS 27.2.1 used the
+official [Qt 6.11.2](../QT_VERSION) kit and Qt WebEngine's Chromium 140.0.7339.225.
+It served a page on the loopback interface in an off-the-record profile.
+The page loaded [Spotify's SDK](https://developer.spotify.com/business/documentation/web-playback-sdk/tutorials/getting-started),
+created a player and called `connect()`. The `getOAuthToken` callback
+recorded the request and supplied no credentials. The test watched for
+errors for two more seconds. The app and its WebEngine helper used
+ad hoc signatures with the hardened runtime enabled. The packaged app passed
+strict signature verification. This did not test Developer ID or notarization.
+
+| Check | Default discovery on this Mac | Missing Widevine path |
+| --- | --- | --- |
+| Spotify JavaScript load callback | Fired | Fired |
+| Widevine key creation for Opus, Vorbis and FLAC | Passed for all tested configurations | All rejected with `NotSupportedError` |
+| AAC-LC in MP4 (`mp4a.40.2`) | Rejected by the audio element, Media Source Extensions and Widevine | Same |
+| Spotify SDK before sign-in | Requested a token, no initialization error observed | Requested a token **and** emitted `initialization_error` with no supported key system |
+
+The first run used stock settings. The WebEngine child loaded
+`libwidevinecdm.dylib` from Chrome 159.0.8154.113's `mac_arm64` directory,
+verified from the process's open files. The second run pointed
+[Qt's Widevine path](https://doc.qt.io/qt-6.11/qtwebengine-features.html#html5-drm)
+at a missing library. This simulated an unavailable module on the same Mac.
+The page reported `EMEError: No supported keysystem was found.` alongside
+the SDK's [initialization error](https://developer.spotify.com/personal/documentation/web-playback-sdk/reference).
+
+The [encrypted media checks](https://www.w3.org/TR/encrypted-media/) called
+`requestMediaKeySystemAccess()` and `createMediaKeys()` for temporary
+sessions. They covered Opus and Vorbis in WebM and Opus, FLAC and AAC-LC
+in MP4. Clear Key continued to work for non-AAC formats in both runs.
+Neither run tested a Premium session or played audio.
+
+The official kit's `config_qtwebengine.summary` reports proprietary codecs
+disabled. [Spotify's web player uses AAC](https://support.spotify.com/us/article/audio-quality/),
+but its support page does not specify every SDK format. The AAC result is
+a compatibility risk. It cannot establish which stream a Premium session
+would receive. A custom [Qt codec build](https://doc.qt.io/qt-6.11/qtwebengine-features.html#audio-and-video-codecs)
+could address AAC, subject to licensing. It would still need a working DRM
+module. [Qt ships without Widevine](https://doc.qt.io/qt-6.11/qtwebengine-features.html#html5-drm).
+[Google requires a license agreement](https://developers.google.com/widevine/drm/overview).
+Discovery of an installed copy does not establish redistribution rights.
+
+**Sign in from Aoide.** A Connect Spotify button could start [OAuth with
+PKCE](https://developer.spotify.com/business/documentation/web-api/concepts/authorization-code-pkce-flow).
+Use [macOS web authentication](https://developer.apple.com/documentation/authenticationservices/aswebauthenticationsession)
+or the [system browser](https://doc.qt.io/qt-6.11/qt-oauth2-browsersupport.html).
+The listener signs in on Spotify's page, then [returns to Aoide](https://developer.spotify.com/business/documentation/web-api/concepts/redirect_uri).
+[Native OAuth guidance](https://www.rfc-editor.org/rfc/rfc8252.html#section-8.12)
+excludes entering credentials in an app-controlled WebEngine page. Keep
+the refresh token in Keychain and give the embedded [player callback](https://developer.spotify.com/business/documentation/web-playback-sdk/reference)
+only a short-lived access token.
+
+**Playback test still needed.** With a registered app and Premium account,
+try the same playback page in Safari as a control and in the packaged Qt
+app. Keep Spotify closed. Wait for the player's authenticated `ready`
+event and device ID. The earlier JavaScript load callback alone cannot
+establish this. With shuffle off, click the second occurrence of a repeated
+song in a private playlist. Verify audible playback into the next track,
+seeking and recovery after token refresh. Repeat with a notarized build on
+a clean Mac without Chrome or Spotify before promising a self-contained
+download. Once integrated, also check that the listener can disconnect and
+resume the original local file.
+
+If only the browser succeeds, Aoide could still browse playlists and target
+that browser's device ID. The playback tab would need to stay open.
+
+#### Mac build implications
+
+Aoide's Mac [CI](../.github/workflows/ci.yml)
+and [release](../.github/workflows/release.yml) jobs install only Qt Base
+and Qt Tools. Add WebEngine and its dependencies for an embedded player.
+
+After [staging and arm64 thinning](../packaging/macos/stage_app.sh), extend
+[release signing](../packaging/macos/notarize.sh) to sign the nested
+`QtWebEngineProcess.app` with [Qt’s required helper entitlements](https://doc.qt.io/qt-6.11/qtwebengine-deploying.html#macos-specific-deployment-steps)
+before signing its enclosing framework. Verify playback from the notarized
+bundle with the hardened runtime enabled.
 
 ### Public release considerations
 
