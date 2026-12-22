@@ -144,6 +144,34 @@ resume the original local file.
 If only the browser succeeds, Aoide could still browse playlists and target
 that browser's device ID. The playback tab would need to stay open.
 
+#### Register a personal playback test app
+
+1. Sign in to the [Spotify Developer Dashboard](https://developer.spotify.com/dashboard)
+   with the [Premium account](https://developer.spotify.com/personal/documentation/web-playback-sdk/tutorials/getting-started)
+   you’ll use for playback. Choose **Create app**.
+2. Set **App name** to `Aoide Playback Test`. For **App description**, enter
+   “Test Spotify playlist playback in Aoide using Qt WebEngine on my Mac.”
+3. Add `http://127.0.0.1:8888/callback` under **Redirect URIs**. Copy it
+   exactly, with no trailing slash. Spotify allows HTTP for this
+   [loopback address](https://developer.spotify.com/personal/documentation/web-api/concepts/redirect_uri)
+   and rejects `localhost`. The test app will listen there during sign-in.
+   You don’t need to open this address during registration.
+4. If the form lists products, select **Web API** and **Web Playback SDK**.
+   Review the terms and design guidelines, accept them if you agree and
+   click **Save**. See Spotify’s [app registration guide](https://developer.spotify.com/personal/documentation/web-api/concepts/apps).
+5. On the app overview, confirm [Personal access](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers).
+   The owner already has access. For other testers, add up to five Premium
+   accounts in [User Management](https://developer.spotify.com/personal/documentation/web-api/concepts/user-management).
+6. Copy only the public **Client ID** for the test. The desktop
+   [PKCE flow](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization-code-pkce-flow)
+   needs no Client Secret. Keep passwords, sign-in codes and tokens private.
+
+The test app will request [playback permissions](https://developer.spotify.com/personal/documentation/web-api/concepts/scopes)
+when you sign in through the browser. Keep the Spotify desktop app closed.
+Once the [SDK reports a device ID](https://developer.spotify.com/personal/documentation/web-playback-sdk/reference),
+target that device for the first track so playback on another device cannot
+be mistaken for audio from Qt.
+
 #### Mac build implications
 
 Aoide's Mac [CI](../.github/workflows/ci.yml)
