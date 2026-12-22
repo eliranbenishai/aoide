@@ -1,19 +1,106 @@
 # Spotify and YouTube Music in Aoide
 
-Feasibility review · 21 December 2026 · [Aoide 1.4.2](../VERSION)
+Feasibility review · Updated 22 December 2026 · [Aoide 1.4.2](../VERSION)
 
-**Prototype a desktop remote first.** A listener would start music in Spotify
-or YouTube Music, select the running player in Aoide and use Aoide's transport
-buttons. The service would keep its own queue and audio output. Aoide could
-stay account-free. Linux and Windows expose controls for participating players.
-On [macOS](#macos-remote-control), start with Spotify's desktop app. YouTube
-Music in a browser lacks the same controls.
+**For playlist browsing and full-track playback, start with a dedicated
+[Spotify source](#spotify-playlists-and-streaming).** The listener would
+choose music in Aoide and Spotify would stream it. If the goal is only to
+operate an already playing app, a [desktop remote](#what-a-desktop-remote-could-do)
+needs less integration but cannot supply the playlist browser.
 
 Neither service documents a public way to feed its subscription audio into
 Aoide's existing audio engine. A single queue combining both services also
 conflicts with [Spotify's developer policy](https://developer.spotify.com/policy).
 This review covers the public interfaces and Aoide's source. No live accounts
 or desktop sessions were tested.
+
+## Spotify playlists and streaming
+
+**Proposed experience.** Choose Spotify in the playlist manager, sign in
+through the system browser with [OAuth and PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization),
+then browse playlists on the left and their tracks on the right. Double-click
+a track to start there and let Spotify advance the playlist. Start with
+read-only playlist access. Keep local files available without an account.
+
+### Reading and playing a playlist
+
+After sign-in, page through [owned and followed playlists](https://developer.spotify.com/personal/documentation/web-api/reference/get-a-list-of-current-users-playlists).
+Request [`playlist-read-private` and `playlist-read-collaborative`](https://developer.spotify.com/personal/documentation/web-api/concepts/scopes)
+to include private and collaborative lists. Spotify’s [December correction](https://developer.spotify.com/personal/documentation/web-api/references/changes/december-2026)
+confirms both tiers can read user-created playlists the listener can access,
+including someone else’s. For inaccessible [algorithmic and editorial playlists](https://developer.spotify.com/blog/2024-11-27-changes-to-the-web-api),
+offer “Open in Spotify”. [Personal](https://developer.spotify.com/personal/documentation/web-api/concepts/playlists)
+returns 404 for Spotify-owned lists’ items even when details are visible.
+[Business](https://developer.spotify.com/business/documentation/web-api/concepts/playlists) access depends on permission.
+
+Page through [playlist items](https://developer.spotify.com/personal/documentation/web-api/reference/get-playlists-items).
+Keep each original position across pages, disabling local files, unavailable
+items and unsupported types. For a Premium listener, use
+[`user-modify-playback-state`](https://developer.spotify.com/personal/documentation/web-api/reference/start-a-users-playback)
+to send the playlist’s `context_uri` and zero-based `offset.position` to
+`PUT /v1/me/player/play`. This distinguishes repeated songs. If the playlist’s
+`snapshot_id` changes, reload and confirm the row. Playback cannot pin a
+snapshot, so a concurrent edit may still move it. Show the [required metadata and
+unaltered artwork](https://developer.spotify.com/policy) with Spotify’s logo
+and links back to Spotify.
+
+### Where the audio plays
+
+| Route | What the listener needs | What to verify |
+| --- | --- | --- |
+| [Spotify Connect](https://developer.spotify.com/personal/documentation/web-api/reference/get-a-users-available-devices) | Premium and a controllable device, such as the Spotify app running on the same Mac | **Start here.** Let the listener choose a device. Send its ID with the playlist and position. If the device disappears or is restricted, ask them to pick another. |
+| [Web Playback SDK](https://developer.spotify.com/business/documentation/web-playback-sdk) | Premium and a compatible browser player. The Spotify desktop app could stay closed. | The SDK creates a Connect device. Spotify lists supported browsers but gives no assurance for Qt WebEngine. Test actual encrypted playback and user-initiated starts in a packaged build. |
+| [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist) | A separate player that runs without a window on Linux, Apple silicon Macs and x86-64 Windows. [Setup](https://developer.spotify.com/personal/documentation/soloist/concepts/authentication) requires Premium, a personal key and initial pairing. | Its [local WebSocket](https://developer.spotify.com/personal/documentation/soloist/reference/websocket-api) accepts a playlist URI in normal mode. There is no documented starting offset. Test whether Connect exposes it as a controllable device. |
+
+Soloist is a [personal-use option](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers).
+Spotify [prohibits bundling it and builds expire after 90 days](https://developer.spotify.com/personal/documentation/soloist).
+Keep the [unauthenticated WebSocket](https://developer.spotify.com/personal/documentation/soloist/howtos/basic-integration)
+on loopback. Soloist handles [audio output](https://developer.spotify.com/personal/documentation/soloist/concepts/audio-output).
+
+For Connect, request `user-read-playback-state` to discover devices and
+[confirm playback](https://developer.spotify.com/personal/documentation/web-api/reference/get-information-about-the-users-current-playback).
+Use Spotify's reported song, position and restrictions. For the SDK, add
+the [streaming scope](https://developer.spotify.com/business/documentation/web-api/concepts/scopes)
+and target the device ID from its [ready event](https://developer.spotify.com/business/documentation/web-playback-sdk/reference).
+The SDK can fail on encrypted media or autoplay. [Qt WebEngine ships without
+Widevine](https://doc.qt.io/qt-6.11/qtwebengine-features.html) and is absent
+from [Aoide's build](../CMakeLists.txt). No route here exposes decoded audio
+to libmpv. In Spotify mode, replace the [spectrum](../src/chrome_bodies.cpp)
+with cover art, disable local EQ, mono and output controls, and exclude
+Spotify tracks from local spin counts and M3U saves.
+
+**First test.** On a Mac with Spotify Premium, choose a private playlist
+containing a repeated song. Start the second occurrence, check that Next
+continues from the right place with shuffle off, then disconnect and resume
+the original local file. If closing the Spotify app is essential, test the
+SDK first. Test on a clean machine to find out which browser or DRM components
+the listener would have to install.
+
+### Public release considerations
+
+[Personal access](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
+covers a Premium owner and up to five invited users. Public access requires a
+registered business, verification and approval. Spotify [removed the 250,000
+monthly user threshold on 8 December](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers).
+
+**Policy matters even for a remote.** Spotify's [terms](https://developer.spotify.com/terms)
+count controlling a background client through its platform as streaming.
+Its [developer policy, sections II–IV](https://developer.spotify.com/policy)
+requires attribution, artwork and metadata during streaming, prohibits
+integration with another service's content and bars mixing or overlapping
+audio. Commercial streaming is also restricted. Seek Spotify's guidance on
+the whole product before planning a public Spotify API integration alongside
+YouTube Music, even in separate tabs. The [December announcement](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers)
+applies the updated rules at signup for new developers and from 7 January
+2027 for existing developers.
+
+Keep Spotify playback separate from the local queue. The [policy](https://developer.spotify.com/policy)
+also restricts playback analysis and requires prior written permission to
+replicate Spotify's core experience. Confirm the proposed playlist view
+and independent local mode with Spotify before release. Plan for
+[branding and artwork rules](https://developer.spotify.com/personal/documentation/design),
+the [user agreement and privacy notice](https://developer.spotify.com/terms),
+and disconnect with deletion of Spotify personal data within five days.
 
 ## What a desktop remote could do
 
@@ -30,36 +117,6 @@ and previous, then switch tabs and close the chosen player. The
 so the target may only be identifiable as the browser. Label it accordingly.
 Disable unavailable commands, never silently select another player on
 disconnect and verify that the local playlist and resume position survive.
-
-## Spotify
-
-- **Public integration.** The [Web API](https://developer.spotify.com/business/documentation/web-api/reference/get-playlists-items)
-  can list accessible playlist items and [start playback on a Spotify device](https://developer.spotify.com/business/documentation/web-api/reference/start-a-users-playback)
-  for Premium listeners. A desktop app can use [OAuth with PKCE](https://developer.spotify.com/personal/documentation/web-api/concepts/authorization).
-  [Personal access](https://developer.spotify.com/personal/documentation/web-api/concepts/access-tiers)
-  covers a Premium owner and up to five invited users. Public access requires a
-  registered business, verification and approval. Spotify [removed the 250,000
-  monthly user threshold on 8 December](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers).
-- **Policy matters even for a remote.** Spotify's [terms](https://developer.spotify.com/terms)
-  count controlling a background client through its platform as streaming.
-  Its [developer policy, sections II–IV](https://developer.spotify.com/policy)
-  requires attribution, artwork and metadata during streaming, prohibits
-  integration with another service's content and bars mixing or overlapping
-  audio. Commercial streaming is also restricted. Seek Spotify's guidance on
-  the whole product before planning a public Spotify API integration alongside
-  YouTube Music, even in separate tabs. The [December announcement](https://developer.spotify.com/blog/2026-12-08-updates-to-spotify-for-developers)
-  applies the updated rules at signup for new developers and from 7 January
-  2027 for existing developers.
-- **Personal experiment.** [Spotify Soloist](https://developer.spotify.com/personal/documentation/soloist)
-  is an official headless player for Linux, Apple silicon Macs and x86-64 Windows.
-  Each user needs their own key and [Premium for setup](https://developer.spotify.com/personal/documentation/soloist/tutorials/getting-started).
-  Spotify forbids redistributing the binary. Aoide could control a separate
-  installation using its [local WebSocket API](https://developer.spotify.com/personal/documentation/soloist/howtos/basic-integration).
-  Keep it on loopback because it lacks authentication. Soloist handles [audio output](https://developer.spotify.com/personal/documentation/soloist/concepts/audio-output).
-- **Embedded playback.** The [Web Playback SDK](https://developer.spotify.com/personal/documentation/web-playback-sdk)
-  creates a Spotify Connect player in a browser. It relies on [encrypted media support](https://developer.spotify.com/personal/documentation/web-playback-sdk/reference).
-  Aoide would need to validate an embedded browser across its packages.
-  [Qt WebEngine ships without Widevine](https://doc.qt.io/qt-6.11/qtwebengine-features.html).
 
 ## YouTube Music
 
